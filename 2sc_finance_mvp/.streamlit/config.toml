@@ -1,0 +1,10 @@
+# Brand colours for Streamlit's own widgets (toggles, focus rings, progress) and a quieter toolbar.
+[theme]
+base = "light"
+primaryColor = "#CC5833"
+backgroundColor = "#F7F8F2"
+secondaryBackgroundColor = "#EBEDDF"
+textColor = "#333B30"
+
+[client]
+toolbarMode = "minimal"

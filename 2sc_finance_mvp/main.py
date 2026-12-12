@@ -1,333 +1,225 @@
-import streamlit as st
-import pandas as pd
-import os
-import sqlalchemy
-from logic.parsers import parse_absa_robust, parse_receipt_ocr, categorize_transaction
-from database.db_manager import (
-    init_db, get_db_connection, login_user,get_user_documents, get_document_by_hash, create_document_record,delete_document_bundle, 
-    register_user,get_user_transactions ,save_to_mysql, update_mysql_records
-)
-from ui.dashboard import render_metrics, render_charts, render_monthly_view
 import hashlib
+import pandas as pd
+import streamlit as st
+from logic.parsers import parse_absa_robust, parse_receipt_ocr
+from logic.validation import prepare_statement, apply_review, with_categories, candidate_matches
+from database.db_manager import (init_db, login_user, register_user, get_user_transactions, get_user_documents,
+                                 get_document_by_hash, delete_document_bundle, rename_document, update_mysql_records)
+from database.ingest import save_statement
+from database.receipts import match_receipt
+from security import is_locked, record_failure, reset_attempts
+from ui.theme import apply_theme, brand_header, sidebar_logo, section, empty
+from ui.components import review_ledger, saved_ledger, reflect
 
-# --- SQLALCHEMY ENGINE SETUP (Fixes the Pandas Warning) ---
-# Create this once at the top so it can be reused
-def get_engine():
-    user = os.getenv("DB_USER", "root")
-    password = os.getenv("DB_PASS", "")
-    host = os.getenv("DB_HOST", "localhost")
-    db = os.getenv("DB_NAME", "second_story")
-    # Using pymysql as the driver is standard for SQLAlchemy + MySQL
-    return sqlalchemy.create_engine(f"mysql+pymysql://{user}:{password}@{host}/{db}")
+st.set_page_config(page_title="Second Story Finance", layout="wide")
+apply_theme()
+UPLOAD, CHECK, REFLECT, RECONCILE, VAULT = TABS = ["1 · Upload", "2 · Check", "3 · Reflect", "4 · Reconcile", "5 · Vault"]
+DEFAULTS = dict(user_id=None, username=None, pending=None, flash=None, goto=None, db_ready=False, up_nonce=0, rc_nonce=0, err=None, epoch=0)
+for k, v in DEFAULTS.items():
+    st.session_state.setdefault(k, v)
+if not st.session_state.db_ready:  # schema check once per session, not on every rerun
+    st.session_state.db_ready = init_db()
+    if not st.session_state.db_ready:
+        st.error("The ledger is unavailable right now. Please try again shortly."); st.stop()
 
-def get_file_hash(file_bytes):
-    return hashlib.sha256(file_bytes).hexdigest()
+def sha(b): return hashlib.sha256(b).hexdigest()
+def done(msg, goto=None):
+    """Finish an action: a toast on the next run, optionally moving the user to the next step."""
+    st.session_state.flash = msg
+    if goto: st.session_state.goto = goto
+    st.rerun()
 
-@st.dialog("Duplicate Document Detected")
-def duplicate_conflict_modal(existing_doc, new_file_bytes, file_hash):
-    st.warning(f"The document '**{existing_doc['display_name']}**' (Uploaded {existing_doc['upload_date']}) contains the exact same data as this file.")
-    st.write("What would you like to do?")
-    
-    col1, col2 = st.columns(2)
-    
-    with col1:
-        if st.button("♻️ Replace Existing", use_container_width=True):
-            # 1. Delete the old one
-            delete_document_bundle(existing_doc['doc_id'], st.session_state.user_id)
-            # 2. Trigger fresh process (This will run the standard flow)
-            st.session_state.force_upload = True
-            st.rerun()
-            
-    with col2:
-        if st.button("📂 Go to Vault", use_container_width=True):
-            # This is a trick to switch tabs programmatically if you use session state for tabs
-            st.info("Please click the 'Vault' tab above to manage this file.")
-            st.stop()
+def fail(msg):
+    """A failed action: show the message on the next run and redraw the components, so their buttons are usable again."""
+    st.session_state.err = msg; st.session_state.epoch += 1
+    st.rerun()
 
-# 1. Initialize Database and Session
-st.set_page_config(page_title="2SC Finance Hub", layout="wide")
-init_db()
+def load_ledger(uid):
+    rows = get_user_transactions(uid)
+    if not rows: return pd.DataFrame()
+    df = pd.DataFrame(rows)
+    df["date"] = pd.to_datetime(df["date"]); df["amount"] = df["amount"].astype(float); df["balance"] = df["balance"].astype(float)
+    df = with_categories(df.drop_duplicates(subset=["date", "description", "amount", "balance"]))
+    if "receipt_matched" not in df: df["receipt_matched"] = 0
+    return df.sort_values("date")
 
-if 'user_id' not in st.session_state:
-    st.session_state.user_id = None
-if 'username' not in st.session_state:
-    st.session_state.username = None
+def read_statement(name, fb, fh, replaces=None):
+    with st.spinner("Reading each line and checking it against your running balance..."):
+        data = parse_absa_robust(fb)
+    if not data:
+        st.error("We could not read any transactions from this file. Is it an ABSA PDF statement?"); return
+    d, rep = prepare_statement(pd.DataFrame(data))
+    st.session_state.pending = dict(hash=fh, name=name, df=d, report=rep, review={}, seen=False, replaces=replaces)
+    done(f"Read {rep['rows_read']} lines. {rep['needs_review']} need your decision.", CHECK)
 
-# --- VIEW 1: AUTHENTICATION ---
+# ---------------- AUTH
 if not st.session_state.user_id:
-    st.title("🛡️ Second Story Finance | Secure Login")
+    brand_header('See where your money <em class="ss">actually goes.</em>', "Your statements, checked line by line, in one private place.")
     tab_l, tab_r = st.tabs(["Login", "Register"])
-    
     with tab_l:
-        u = st.text_input("Username")
-        p = st.text_input("Password", type="password")
-        
-        if st.button("Login"):
-            # 1. Attempt login
-            logged_in_id = login_user(u, p)
-            
-            if logged_in_id:
-                # 2. Update session state immediately
-                st.session_state.user_id = logged_in_id
-                st.session_state.username = u # Capturing username for the sidebar
-                
-                # 3. Pull history so the next view is ready
-                existing_data = get_user_transactions(logged_in_id)
-                if existing_data:
-                    st.session_state.df = pd.DataFrame(existing_data)
-                
-                st.success("Welcome back!")
-                st.rerun()
+        with st.form("login"):
+            u = st.text_input("Username"); p = st.text_input("Password", type="password")
+            go_in = st.form_submit_button("Login", type="primary")
+        if go_in:
+            if is_locked(u): st.error("Too many attempts. Please wait five minutes.")
             else:
-                st.error("Invalid username or password")
-                
+                uid = login_user(u, p)
+                if uid: reset_attempts(u); st.session_state.update(user_id=uid, username=u); done(f"Welcome back, {u}.")
+                else: record_failure(u); st.error("Invalid username or password")
     with tab_r:
-        new_u = st.text_input("Choose Username", key="reg_u")
-        new_p = st.text_input("Choose Password", type="password", key="reg_p")
-        if st.button("Create Account"):
-            success, message = register_user(new_u, new_p)
-            if success:
-                st.success("Account created! You can now log in.")
-                st.balloons()
+        with st.form("register"):
+            nu = st.text_input("Choose username", key="reg_u", help="3 to 50 characters: letters, numbers, dot, dash or underscore.")
+            np_ = st.text_input("Choose password", type="password", key="reg_p", help="At least 8 characters.")
+            make = st.form_submit_button("Create account")
+        if make:
+            ok, msg = register_user(nu, np_)
+            if ok:  # sign the new user straight in: one less step
+                st.session_state.update(user_id=login_user(nu, np_), username=nu); done("Account created. Start by uploading a statement.", UPLOAD)
+            else: st.error(msg)
+    st.stop()
+
+uid = st.session_state.user_id
+sidebar_logo(); st.sidebar.markdown(f"**User:** {st.session_state.username}")
+if st.sidebar.button("Logout"):
+    for k in list(st.session_state.keys()): del st.session_state[k]
+    st.rerun()
+df = load_ledger(uid)
+if st.session_state.goto: st.session_state["main_tab"] = st.session_state.goto; st.session_state.goto = None
+if st.session_state.flash: st.toast(st.session_state.flash, icon=":material/check_circle:"); st.session_state.flash = None
+brand_header('Every line, checked <em class="ss">before it counts.</em>', "Upload a statement, review what does not add up, and see what you really earn, spend and save.")
+if st.session_state.err: st.error(st.session_state.err, icon=":material/error:"); st.session_state.err = None
+# keyed so the open tab survives reruns; the app also moves you to the next step after each main action
+t_up, t_check, t_ref, t_rec, t_vault = st.tabs(TABS, key="main_tab", on_change="rerun")
+pend = st.session_state.pending
+
+# ---------------- 1 UPLOAD
+with t_up:
+    section("Step 1", 'Bring a statement <em class="ss">and a receipt.</em>')
+    col_pdf, col_rcpt = st.columns(2, gap="large")
+    with col_pdf:
+        st.markdown("#### Bank statement")
+        pdf = st.file_uploader("Drop your ABSA PDF statement here", type="pdf", key=f"statement_{st.session_state.up_nonce}")
+        if pdf:
+            fb = pdf.getvalue(); fh = sha(fb); existing = get_document_by_hash(uid, fh)
+            if pend and pend["hash"] == fh:
+                st.info("This statement is read and waiting for your check.")
+                if st.button("Continue to Check", type="primary", use_container_width=True): done("Your statement is ready to check.", CHECK)
+            elif existing:
+                st.warning(f"You already saved this exact file as '{existing['display_name']}'.")
+                st.caption("A fresh read replaces the saved copy only when you save it in step 2. Discarding keeps what you have.")
+                if st.button("Read it again to replace it", use_container_width=True):
+                    read_statement(pdf.name, fb, fh, replaces=existing["doc_id"])
+            elif st.button("Read and check statement", type="primary", use_container_width=True):
+                read_statement(pdf.name, fb, fh)
+        elif pend:
+            st.info(f"'{pend['name']}' is read and waiting for your check.")
+            if st.button("Continue to Check", type="primary", use_container_width=True, key="cont_check"): done("Your statement is ready to check.", CHECK)
+    with col_rcpt:
+        st.markdown("#### Receipt")
+        st.caption("Match a paid receipt to the exact payment in your ledger.")
+        use_cam = st.toggle("Take a photo instead", key="use_cam")
+        rk = st.session_state.rc_nonce
+        img = st.camera_input("Photograph the receipt", key=f"cam_{rk}") if use_cam else st.file_uploader("Upload a receipt photo", type=["jpg", "jpeg", "png"], key=f"receipt_{rk}")
+        if img:
+            ib = img.getvalue()
+            try:
+                rec = parse_receipt_ocr(ib)
+            except Exception:
+                rec = {"amount": 0.0}; st.warning("We could not read this photo automatically. Type the amount from the receipt below.")
+            amount = st.number_input("Amount on the receipt (correct it if needed)", value=float(rec["amount"]), min_value=0.0, step=0.01, format="%.2f")
+            cands = candidate_matches(df, amount) if not df.empty else pd.DataFrame()
+            if amount <= 0: st.info("Enter the amount on the receipt to find the payment.")
+            elif cands.empty: st.info("No unmatched payment of this exact amount in your ledger. Save the statement that covers this date first.")
             else:
-                st.error(message)
+                label = {int(r["id"]): f"{r['date']:%d %b %Y} · {r['description'][:40]} · R {abs(r['amount']):,.2f}" for _, r in cands.iterrows()}
+                pick = st.selectbox("Which payment is this?", list(label), format_func=label.get)
+                if st.button("Match receipt to this payment", type="primary", use_container_width=True):
+                    ok, msg = match_receipt(uid, int(pick), getattr(img, "name", None) or "receipt.jpg", f"Receipt R {amount:,.2f}", sha(ib))
+                    if ok: st.session_state.rc_nonce += 1; done(f"Receipt matched: {label[int(pick)]}")
+                    else: st.error(msg)
 
-else:
-    # --- VIEW 2: LOGGED IN ---
-    
-    # 1. Initialize variables for this run
-    df = pd.DataFrame() 
-    user_id = st.session_state.user_id
-    
-    st.sidebar.image("https://via.placeholder.com/150x50?text=2SC+LOGO", use_container_width=True)
-    st.sidebar.markdown(f"👤 **User:** {st.session_state.username}")
-    
-    if st.sidebar.button("Logout"):
-        st.session_state.user_id = None
-        st.session_state.df = pd.DataFrame()
-        st.rerun()
-    
-    if st.button("🔄 Refresh Data", use_container_width=True):
-        st.cache_data.clear()
-        st.rerun()
-    
-    # --- 2. FETCH DATA (Only runs if we have a user_id) ---
-    try:
-        engine = get_engine()
-        query = sqlalchemy.text("SELECT * FROM transactions WHERE user_id = :uid")
-        db_df = pd.read_sql(query, engine, params={'uid': user_id})
-        
-        if 'df' in st.session_state and not st.session_state.df.empty:
-            df = st.session_state.df
-        else:
-            df = db_df
-    except Exception as e:
-        st.error(f"Database connection error: {e}")
-
-    # --- 3. GLOBAL CLEANUP ---
-    if not df.empty:
-        df['date'] = pd.to_datetime(df['date'])
-        
-        
-        df = df[df['amount'].abs() != df['balance'].abs()]
-        
-        df = df[~((df['category'] == 'Groceries & Essentials') & (df['amount'].abs() > 5000))]
-        df = df[~((df['description'].str.contains('FEE|SMS|NOTIFY', case=False)) & (df['amount'].abs() > 500))]
-        
-        reversal_mask = df['description'].str.contains('UNPAID|UNSUCCESSFUL', case=False, na=False)
-        df.loc[reversal_mask, 'amount'] = df.loc[reversal_mask, 'amount'].abs()
-        df.loc[reversal_mask, 'amount'] = 0
-        
-        if 'receipt_matched' not in df.columns:
-            df['receipt_matched'] = 0
-            
-        # Specific fix for the "Balance as Fee" bug
-        df = df[~((df['description'].str.contains('TRANSACTION FEE', case=False)) & (df['amount'].abs() > 500))]
-            
-        df = df.drop_duplicates(subset=['date', 'description', 'amount', 'balance'])
-        
-        df['category'] = df.apply(lambda x: categorize_transaction(x['description'], x['amount']), axis=1)
-        df['Month'] = df['date'].dt.strftime('%B %Y')
-        st.session_state.df = df
-    
-    # --- 4. UI TABS ---
-    st.title("📊 Financial Control Center")
-    tab_sync, tab_reconcile, tab_insights, tab_vault = st.tabs([
-    "🔄 Sync Ledger", 
-    "⚖️ Reconcile", 
-    "📊 Insights", 
-    "📂 Vault"
-])
-
-    with tab_sync:
-        col_pdf, col_receipt = st.columns(2)
-    
-        with col_pdf:
-            st.subheader("1. Upload ABSA Statement")
-            pdf_file = st.file_uploader("Drop your PDF here", type="pdf")
-        
-        if pdf_file:
-            file_bytes = pdf_file.read()
-            file_hash = get_file_hash(file_bytes)
-        
-        # Check if hash exists
-            existing_doc = get_document_by_hash(st.session_state.user_id, file_hash)
-        
-        # Trigger popup if duplicate found AND we aren't forcing a replacement
-            if existing_doc and not st.session_state.get('force_upload'):
-                duplicate_conflict_modal(existing_doc, file_bytes, file_hash)
-                st.stop()
-            
-            if pdf_file and st.button("Process Statement"):
-                with st.spinner("Executing Robust Parse..."):
-                    data = parse_absa_robust(pdf_file.read())
-                    
-                    if data:
-                        try:
-                            # --- UX AUTOMATION: Auto-Generate Document Name ---
-                            temp_df = pd.DataFrame(data)
-                            min_date = pd.to_datetime(temp_df['date']).min().strftime('%d %b %Y')
-                            max_date = pd.to_datetime(temp_df['date']).max().strftime('%d %b %Y')
-                            auto_doc_name = f"Absa Statement: {min_date} to {max_date}"
-                            
-                            # (In Phase 3, you will save 'auto_doc_name' into a 'documents' SQL table)
-                            new_doc_id = create_document_record(
-                                st.session_state.user_id, 
-                                pdf_file.name, 
-                                auto_doc_name,
-                                file_hash)
-                            
-                            save_to_mysql(
-                                st.session_state.user_id, 
-                                data, 
-                                doc_id=new_doc_id)
-                            
-                            st.session_state.force_upload = False
-                            st.success("Successfully processed!")
-                            st.rerun()
-
-                            # 2. Save transactions linked to that ID (No more global DELETE)
-                            new_df = pd.DataFrame(data)
-                            st.session_state.df = new_df 
-                            st.session_state.current_data = data  # This feeds your 'if df.empty' logic
-                            st.cache_data.clear() # Forces the app to fetch fresh data on the next cycle
-                            
-                            st.balloons()
-                            st.success(f"✅ Synced: {auto_doc_name}")
-                            st.info("👈 **Next Step:** Click on the **'Transaction Ledger'** tab above to view your categorized results.")
-                            
-                            st.rerun() 
-                        except Exception as e:
-                            st.error(f"Sync failed: {e}")
-                    else:
-                        st.error("No valid transactions found.")
-
-        with col_receipt:
-            st.subheader("2. Snap Receipt")
-            img_file = st.camera_input("Reconcile a purchase")
-            if img_file:
-                receipt_data = parse_receipt_ocr(img_file.read())
-                st.metric("Detected Amount", f"R {receipt_data['amount']}")
-                st.info("Matching receipt to cloud records...")
-
-
-
-
-    with tab_reconcile:
-        if not df.empty:
-            month_list = sorted(df['Month'].unique(), reverse=True)
-            sel_month = st.selectbox("Select Month", month_list)
-            m_df = df[df['Month'] == sel_month]
-            render_metrics(m_df)
-            st.data_editor(m_df[['date', 'description', 'amount', 'category']], use_container_width=True)
-        else:
-            st.info("👋 Welcome! Start by uploading your first bank statement.")
-
-    with tab_insights:
-        if not df.empty:
-            st.subheader("Your Real-World Spend Reflection")
-            
-            # Allow user to view insights for the specific month or all time
-            insight_period = st.radio("Insights Period:", ["All Time"] + month_list)
-            
-            if insight_period == "All Time":
-                insight_df = df
+# ---------------- 2 CHECK
+with t_check:
+    section("Step 2", 'Nothing counts <em class="ss">until it adds up.</em>',
+            "Each line must agree with the running balance. If it does not, we show you why and let you decide. Nothing is deleted silently.")
+    if not pend:
+        empty("Upload a statement in step 1 to watch each line being checked.")
+        if st.button("Go to Upload", key="check_to_up"): done("Choose a statement to upload.", UPLOAD)
+    else:
+        rkey = pend["hash"][:12]
+        def keep_review(k=f"ledger_review_{rkey}"):
+            st.session_state.pending["review"] = st.session_state[k]["review"]
+        res = review_ledger(pend["df"], pend["report"], rkey, keep_review, animate=not pend["seen"], epoch=st.session_state.epoch)
+        pend["seen"] = True
+        if res.get("save") is not None:
+            rv = res["save"] or {}
+            actions = {int(k): v for k, v in (rv.get("actions") or {}).items()}
+            cats = {int(k): v for k, v in (rv.get("cats") or {}).items()}
+            clean = apply_review(pend["df"], actions, cats)
+            if clean.empty: fail("Every line was left out, so there is nothing to save.")
             else:
-                insight_df = df[df['Month'] == insight_period]
+                span = f"{clean['date'].min():%d %b %Y} to {clean['date'].max():%d %b %Y}"
+                replaced = bool(pend.get("replaces"))
+                if replaced:  # the old copy goes only now, once the user has checked the fresh read
+                    ok, msg = delete_document_bundle(pend["replaces"], uid)
+                    if not ok: fail(msg)
+                    pend["replaces"] = None
+                try:
+                    out = save_statement(uid, pend["name"], f"Statement: {span}", pend["hash"], clean)
+                except Exception:
+                    fail("The statement could not be saved. " + ("The old copy was already removed: press Save again to store the fresh read."
+                         if replaced else "Nothing was stored, so you can try again."))
+                else:
+                    msg = f"Saved {out['inserted']} transactions."
+                    if out["already_in_ledger"]: msg += f" {out['already_in_ledger']} were already in your ledger and were not added twice."
+                    st.session_state.update(pending=None, up_nonce=st.session_state.up_nonce + 1); done(msg, REFLECT)
+        if st.button("Discard this read", key="discard"):
+            st.session_state.update(pending=None, up_nonce=st.session_state.up_nonce + 1); done("Discarded. Nothing was saved.", UPLOAD)
 
-            render_charts(insight_df)
-            
-            # STITCHING LOGIC
-            matched = insight_df[insight_df['receipt_matched'] == 1]
-            if not matched.empty:
-                st.success(f"⚡ We've stitched {len(matched)} receipts to your bank statement!")
-            
-            # Debt & Rent Tracker Logic
-            st.markdown("### 🔍 Critical Infrastructure Trackers")
-            col_r, col_d = st.columns(2)
-            
-            with col_r:
-                rent_tx = insight_df[insight_df['category'] == 'Rent & Accommodation']
-                if not rent_tx.empty:
-                    last_rent = abs(rent_tx.sort_values('date').iloc[-1]['amount'])
-                    st.info(f"🏠 **Rent Detected:** R {last_rent:,.2f}")
-                    st.caption("Tracking reduction to R4,300 in February.")
-            
-            with col_d:
-                debt_tx = insight_df[insight_df['category'] == 'Credit Card Payment']
-                if not debt_tx.empty:
-                    total_debt_service = abs(debt_tx['amount'].sum())
-                    st.warning(f"💳 **Debt Servicing (Credit Cards):** R {total_debt_service:,.2f}")
-                    
-    with tab_vault:
-        st.subheader("📂 Your Financial Archive")
-        st.info("Manage your uploaded statements and stitched receipts here.")
-        
-        # Mocking the Document Database for the UI 
-        # (In production, SELECT * FROM documents WHERE user_id = ...)
-        user_docs = get_user_documents(st.session_state.user_id)
-        
-        if not user_docs:
-            st.info("No documents uploaded yet.")
-        else:
-            for doc in user_docs:
-                with st.container():
-                    col_icon, col_details, col_actions = st.columns([1, 4, 2])
-                with col_icon:
-                    st.markdown("📄 **PDF**")
-                with col_details:
-                    # Show the display name from the DB
-                    new_name = st.text_input("Name", value=doc['display_name'], key=f"rename_{doc['doc_id']}")
-                    st.caption(f"Uploaded on: {doc['upload_date']}")
-                with col_actions:
-                    if st.button("🗑️ Delete", key=f"del_{doc['doc_id']}", type="primary"):
-                        success, msg = delete_document_bundle(doc['doc_id'], st.session_state.user_id)
-                        if success:
-                    # BRAND STANDARD: Clear local state so the charts update immediately
-                                st.session_state.df = pd.DataFrame() 
-                                st.cache_data.clear()
-                                st.success("Record purged.")
-                                st.rerun()
-                
-        # The Destructive Action Modal/Warning
-        if st.session_state.get('confirm_delete', False):
-            st.warning("⚠️ **Wait! Deleting this statement will impact your Insights.**")
-            st.write("This statement has **3 stitched receipts** attached to it. Deleting it will un-sync those receipts and clear your ledger for these dates.")
-            
-            col_yes, col_no = st.columns(2)
-            with col_yes:
-                if st.button("Yes, Delete Everything"):
-                    target_doc_id = st.session_state.get('last_doc_id') 
-                    
-                    if target_doc_id:
-                        success, msg = delete_document_bundle(target_doc_id, st.session_state.user_id)
-                        if success:
-                            st.success("Document and related transactions removed.")
-                            # Clear session data so the UI refreshes to an empty state
-                            st.session_state.df = pd.DataFrame()
-                            st.session_state.confirm_delete = False
-                            st.rerun()
-                        else:
-                            st.error(msg)
-                    else:
-                        st.error("Could not find document ID to delete.")
+# ---------------- 3 REFLECT
+with t_ref:
+    section("Step 3", 'What it really <em class="ss">looks like.</em>')
+    if df.empty:
+        empty("Your months appear here once a statement has been checked and saved.")
+        if st.button("Go to Upload", key="ref_to_up"): done("Choose a statement to upload.", UPLOAD)
+    else:
+        reflect(df)
+
+# ---------------- 4 RECONCILE
+with t_rec:
+    section("Step 4", 'Make every line <em class="ss">yours.</em>', "Change a category and it is saved straight away. Reflect updates with it.")
+    if df.empty:
+        empty("Your saved lines appear here.")
+        if st.button("Go to Upload", key="rec_to_up"): done("Choose a statement to upload.", UPLOAD)
+    else:
+        res = saved_ledger(df, epoch=st.session_state.epoch)
+        change = res.get("recat")
+        if change:
+            row = df[df["id"] == int(change["id"])]
+            n, msg = update_mysql_records(pd.DataFrame([dict(id=int(change["id"]), category=change["cat"])]), uid)
+            if n and not row.empty: done(f"Saved: {row.iloc[0]['description'][:40]} is now {change['cat']}.")
+            else: fail(msg if not n else "That line is no longer in your ledger.")
+
+# ---------------- 5 VAULT
+with t_vault:
+    section("Vault", 'Your financial <em class="ss">archive.</em>', "Every statement and receipt you saved. Rename them, or remove them with their lines.")
+    docs = get_user_documents(uid)
+    if not docs:
+        empty("No documents yet.")
+        if st.button("Go to Upload", key="vault_to_up"): done("Choose a statement to upload.", UPLOAD)
+    for doc in docs:
+        n_tx = int((df["doc_id"] == doc["doc_id"]).sum()) if not df.empty and "doc_id" in df else 0
+        is_receipt = doc.get("file_type") == "receipt"
+        with st.container(border=True):
+            c1, c2, c3 = st.columns([4, 2, 2], vertical_alignment="bottom")
+            name = c1.text_input("Name", value=doc["display_name"], key=f"rn_{doc['doc_id']}")
+            c1.caption(f"Uploaded {doc['upload_date']:%d %b %Y %H:%M} · " + ("receipt" if is_receipt else f"{n_tx} transactions"))
+            if c2.button("Save name", key=f"sv_{doc['doc_id']}", disabled=name.strip() == doc["display_name"], use_container_width=True):
+                ok, msg = rename_document(doc["doc_id"], name, uid)
+                if ok: done(f"Renamed to '{name.strip()}'.")
+                else: c2.error(msg)
+            sure = c3.checkbox("Also un-match its payment" if is_receipt else f"Also remove {n_tx} transactions", key=f"ok_{doc['doc_id']}")
+            if c3.button("Delete", key=f"del_{doc['doc_id']}", disabled=not sure, use_container_width=True):
+                ok, msg = delete_document_bundle(doc["doc_id"], uid)
+                if ok: done(f"Removed '{doc['display_name']}'.")
+                else: c3.error(msg)

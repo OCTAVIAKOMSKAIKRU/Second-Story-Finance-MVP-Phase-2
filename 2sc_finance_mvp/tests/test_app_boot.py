@@ -1,0 +1,30 @@
+"""Boots main.py with the database and PDF libraries stubbed, so the layout and logic path can be tested anywhere."""
+import os, sys, types, datetime
+ROOT = os.path.dirname(os.path.dirname(__file__)); sys.path.insert(0, ROOT); os.chdir(ROOT)
+from streamlit.testing.v1 import AppTest
+
+def stub(name, **kw):
+    m = types.ModuleType(name); m.__dict__.update(kw); sys.modules[name] = m
+
+ROWS = []
+def tx(i, d, desc, amt, bal, cat="Uncategorized"): ROWS.append(dict(id=i, user_id=1, doc_id=1, date=d, description=desc, amount=amt, balance=bal, category=cat, receipt_matched=0))
+tx(1, "2026-01-01", "OPENING", 0.0, 9000); tx(2, "2026-01-02", "SALARY ACME PAYROLL", 10000.0, 19000); tx(3, "2026-01-03", "TRANSFER TO SAVINGS OWN ACCOUNT", -2000.0, 17000)
+tx(4, "2026-01-04", "CHECKERS", -1000.0, 16000); tx(5, "2026-02-02", "SALARY ACME PAYROLL", 10000.0, 26000, "Internal Transfers"); tx(6, "2026-02-03", "RENT", -7000.0, 19000)
+
+def boot():
+    stub("logic.parsers", parse_absa_robust=lambda b: [], parse_receipt_ocr=lambda b: {"text": "", "amount": 0.0})
+    stub("database.db_manager", init_db=lambda: True, login_user=lambda u, p: 1, register_user=lambda u, p: (True, "ok"), get_user_transactions=lambda uid: ROWS,
+         get_user_documents=lambda uid: [dict(doc_id=1, display_name="Statement: Jan 26", upload_date=datetime.datetime(2026, 2, 1))], get_document_by_hash=lambda u, h: None,
+         delete_document_bundle=lambda *a: (True, "ok"), rename_document=lambda *a: (True, "ok"), update_mysql_records=lambda df, uid: (len(df), "ok"), get_db_connection=lambda: None)
+    stub("database.ingest", save_statement=lambda *a: dict(doc_id=1, inserted=0, already_in_ledger=0)); stub("database.receipts", match_receipt=lambda *a: (True, "ok"))
+
+def test_logged_in_app_renders_without_errors():
+    boot(); at = AppTest.from_file(os.path.join(ROOT, "main.py"), default_timeout=60)
+    at.session_state["user_id"] = 1; at.session_state["username"] = "tester"; at.run()
+    assert not at.exception, at.exception
+    assert [t.label for t in at.tabs][:5] == ["1 · Upload", "2 · Check", "3 · Reflect", "4 · Reconcile", "5 · Vault"]
+    assert any("Upload a statement in step 1" in m.value for m in at.markdown)  # Check tab empty state
+
+def test_login_screen_renders():
+    boot(); at = AppTest.from_file(os.path.join(ROOT, "main.py"), default_timeout=60); at.run()
+    assert not at.exception and [t.label for t in at.tabs] == ["Login", "Register"]

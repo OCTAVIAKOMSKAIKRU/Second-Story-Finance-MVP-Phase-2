@@ -1,0 +1,13 @@
+# Secrets and personal data: never commit
+.env
+.env.*
+2sc_finance_mvp/config/user_rules.json
+data/
+2sc_finance_mvp/data/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/

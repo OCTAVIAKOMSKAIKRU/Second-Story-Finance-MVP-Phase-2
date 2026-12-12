@@ -1,9 +1,20 @@
-fastapi
-uvicorn[standard]
-pdf-bank-statement-parser         # FNB PDF parsing
-pypdfium2                         # PDF text extraction
-python-multipart                  # form-data uploads
-sqlalchemy
-databases                         # async DB 
-pydantic
-python-dotenv                     # .env support
+# Second Story Finance app (2sc_finance_mvp). Run: cd 2sc_finance_mvp && streamlit run main.py
+# Minimums below are the versions the app and its tests were last run against.
+streamlit>=1.68          # keyed st.tabs keeps the open tab across reruns
+pandas>=2.2
+plotly>=5.20
+sqlalchemy>=2.0
+mysql-connector-python>=9.0
+bcrypt>=4.1
+python-dotenv>=1.0
+pdfplumber>=0.11
+cryptography>=42         # security.py file encryption helpers
+
+# Receipt photo reading (optional: without these the app asks for the amount by hand).
+# pytesseract also needs the Tesseract program installed on the machine.
+opencv-python-headless>=4.9
+numpy>=1.26
+pytesseract>=0.3.10
+
+# Tests
+pytest>=8

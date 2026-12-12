@@ -1,12 +1,19 @@
-import mysql.connector
-import bcrypt
+import logging
 import os
+import re
+
+import bcrypt
+import mysql.connector
 import streamlit as st
 from dotenv import load_dotenv
-import hashlib
 
 # Load variables from .env
 load_dotenv()
+log = logging.getLogger(__name__)
+
+USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,50}$")
+MIN_PASSWORD, MAX_PASSWORD_BYTES = 8, 72  # bcrypt only uses the first 72 bytes and newer versions refuse longer input
+MAX_DOC_NAME = 255
 
 def get_db_connection():
     try:
@@ -18,20 +25,28 @@ def get_db_connection():
             port=int(os.getenv("DB_PORT", 3306))
         )
     except mysql.connector.Error as e:
-        st.error(f"📡 Database Connection Error: {e}")
+        log.error("Database connection failed: %s", e)
+        st.error("📡 Could not reach the database. Please try again shortly.")
         return None
+
+def _ignore(cursor, sql, *errnos):
+    """Run an idempotent schema change, ignoring the 'already exists' error codes given."""
+    try:
+        cursor.execute(sql)
+    except mysql.connector.Error as err:
+        if err.errno not in errnos:
+            raise
 
 # 2. Database Initialization
 def init_db():
+    """Creates tables and applies additive migrations. Returns True when the schema is ready."""
     conn = get_db_connection()
     if conn is None:
-        st.error("Could not connect to database. Please check your credentials.")
-        return  # Stop execution if connection failed
+        return False
     try:
-        
         cursor = conn.cursor()
-    
-    # 1. Users Table
+
+        # 1. Users Table
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS users (
             user_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -41,7 +56,7 @@ def init_db():
         )
     """)
 
-    # 2. Sessions Table (For Security & Scalability)
+        # 2. Sessions Table (reserved for server-side sessions; not used by the app yet)
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS user_sessions (
             session_id VARCHAR(64) PRIMARY KEY,
@@ -54,9 +69,8 @@ def init_db():
             FOREIGN KEY (user_id) REFERENCES users(user_id)
         )
     """)
-    
-    # 2. NEW: Documents Table (The Vault)
-    # This stores the record of the PDF itself
+
+        # 3. Documents Table (The Vault)
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS documents (
             doc_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -69,18 +83,11 @@ def init_db():
             FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
         )
     """)
-        
-        # SCHEMA MIGRATION: Manually add file_hash if it doesn't exist
-        try:
-            cursor.execute("ALTER TABLE documents ADD COLUMN file_hash VARCHAR(64) AFTER display_name")
-            conn.commit()
-        except mysql.connector.Error as err:
-            if err.errno == 1060: # Column already exists
-                pass
-            else:
-                raise err
-    
-    # Added doc_id to track which PDF a transaction came from
+        # Additive migration for databases created before file_hash existed (1060 = column exists)
+        _ignore(cursor, "ALTER TABLE documents ADD COLUMN file_hash VARCHAR(64) AFTER display_name", 1060)
+
+        # 4. Transactions (the ledger). tx_hash stops the same line being stored twice per user;
+        #    receipt_doc_id records which receipt document matched the payment.
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS transactions (
             id INT AUTO_INCREMENT PRIMARY KEY,
@@ -92,198 +99,189 @@ def init_db():
             balance DECIMAL(10,2),
             category VARCHAR(50) DEFAULT 'Uncategorized',
             receipt_matched BOOLEAN DEFAULT FALSE,
+            tx_hash VARCHAR(64) NULL,
+            receipt_doc_id INT NULL,
+            UNIQUE KEY uq_user_tx (user_id, tx_hash),
             FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
             FOREIGN KEY (doc_id) REFERENCES documents(doc_id) ON DELETE CASCADE
         )
     """)
+        # Additive migrations for Phase 2 databases (1060 = column exists, 1061 = index exists)
+        _ignore(cursor, "ALTER TABLE transactions ADD COLUMN tx_hash VARCHAR(64) NULL", 1060)
+        _ignore(cursor, "ALTER TABLE transactions ADD COLUMN receipt_doc_id INT NULL", 1060)
+        try:
+            _ignore(cursor, "ALTER TABLE transactions ADD UNIQUE KEY uq_user_tx (user_id, tx_hash)", 1061)
+        except mysql.connector.Error as err:
+            if err.errno != 1062:  # existing duplicate hashes: keep running, the migration script reports them
+                raise
+            log.warning("uq_user_tx not created: duplicate tx_hash values exist. Run migrate_phase2b.py.")
 
-    # 4. Receipts Table (For Match & Verify)
+        # 5. Receipts Table (reserved for itemised receipts; not used by the app yet)
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS receipts (
             receipt_id INT AUTO_INCREMENT PRIMARY KEY,
             user_id INT NOT NULL,
             merchant_name VARCHAR(100),
             total_amount DECIMAL(10,2),
-            items_json JSON, 
+            items_json JSON,
             image_path TEXT,
             FOREIGN KEY (user_id) REFERENCES users(user_id)
         )
     """)
         conn.commit()
+        return True
+    except mysql.connector.Error as e:
+        log.error("Schema initialisation failed: %s", e)
+        st.error("The database schema could not be prepared. Check the server log.")
+        return False
     finally:
         conn.close()
-    
-# --- NEW: DOCUMENT MANAGEMENT FUNCTIONS ---
+
+def _fetch(query, params, one=False):
+    conn = get_db_connection()
+    if conn is None:
+        return None if one else []
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute(query, params)
+        return cursor.fetchone() if one else cursor.fetchall()
+    finally:
+        conn.close()
+
+# --- DOCUMENT MANAGEMENT FUNCTIONS ---
 
 def get_user_documents(user_id):
     """Fetches all uploaded document records for a specific user."""
-    conn = get_db_connection()
-    # dictionary=True allows us to access columns by name like doc['display_name']
-    cursor = conn.cursor(dictionary=True)
-    query = "SELECT * FROM documents WHERE user_id = %s ORDER BY upload_date DESC"
-    cursor.execute(query, (user_id,))
-    result = cursor.fetchall()
-    conn.close()
-    return result
+    return _fetch("SELECT * FROM documents WHERE user_id = %s ORDER BY upload_date DESC, doc_id DESC", (user_id,))
 
 def get_document_by_hash(user_id, file_hash):
     """Checks if this exact file content already exists for this user."""
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    query = "SELECT * FROM documents WHERE user_id = %s AND file_hash = %s"
-    cursor.execute(query, (user_id, file_hash))
-    result = cursor.fetchone()
-    conn.close()
-    return result
+    return _fetch("SELECT * FROM documents WHERE user_id = %s AND file_hash = %s LIMIT 1", (user_id, file_hash), one=True)
 
-# Update create_document_record to include file_hash
 def create_document_record(user_id, file_name, display_name, file_hash, file_type='statement'):
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        INSERT INTO documents (user_id, file_name, display_name, file_hash, file_type)
-        VALUES (%s, %s, %s, %s, %s)
-    """, (user_id, file_name, display_name, file_hash, file_type))
-    doc_id = cursor.lastrowid
-    conn.commit()
-    conn.close()
-    return doc_id
-
-def delete_document(doc_id):
-    """
-    Standard Engineering Practice: Cascading Delete.
-    Because of 'ON DELETE CASCADE' in init_db, deleting the document
-    automatically removes all transactions linked to it.
-    """
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    # This single line handles the entire cleanup
-    cursor.execute("DELETE FROM documents WHERE doc_id = %s", (doc_id,))
-    conn.commit()
-    conn.close()
-    return True
-
-def delete_document_bundle(doc_id, user_id):
-    """
-    Removes a document record and all transactions associated with it.
-    """
-    conn = get_db_connection()
+    if conn is None:
+        return None
     try:
-        with conn.cursor() as cursor:
-            # 1. Delete associated transactions first (Foreign Key safety)
-            sql_tx = "DELETE FROM transactions WHERE doc_id = %s AND user_id = %s"
-            cursor.execute(sql_tx, (doc_id, user_id))
-            
-            # 2. Delete the document record itself
-            sql_doc = "DELETE FROM documents WHERE doc_id = %s AND user_id = %s"
-            cursor.execute(sql_doc, (doc_id, user_id))
-            
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO documents (user_id, file_name, display_name, file_hash, file_type)
+            VALUES (%s, %s, %s, %s, %s)
+        """, (user_id, file_name, display_name[:MAX_DOC_NAME], file_hash, file_type))
         conn.commit()
-        return True, "Bundle deleted successfully."
-    except Exception as e:
-        conn.rollback()
-        return False, f"Deletion failed: {str(e)}"
+        return cursor.lastrowid
     finally:
         conn.close()
 
-def rename_document(doc_id, new_name):
+def delete_document_bundle(doc_id, user_id):
+    """
+    Removes one of the user's documents in a single transaction:
+    payments matched to it (if it is a receipt) are un-matched, its transactions are removed, then the record itself.
+    """
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("UPDATE documents SET display_name = %s WHERE doc_id = %s", (new_name, doc_id))
-    conn.commit()
-    conn.close()
+    if conn is None:
+        return False, "Database offline."
+    try:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE transactions SET receipt_matched = FALSE, receipt_doc_id = NULL "
+                       "WHERE receipt_doc_id = %s AND user_id = %s", (doc_id, user_id))
+        cursor.execute("DELETE FROM transactions WHERE doc_id = %s AND user_id = %s", (doc_id, user_id))
+        cursor.execute("DELETE FROM documents WHERE doc_id = %s AND user_id = %s", (doc_id, user_id))
+        if cursor.rowcount != 1:
+            conn.rollback()
+            return False, "Document not found."
+        conn.commit()
+        return True, "Bundle deleted successfully."
+    except mysql.connector.Error as e:
+        conn.rollback()
+        log.error("Delete of document %s failed: %s", doc_id, e)
+        return False, "Deletion failed. Nothing was changed."
+    finally:
+        conn.close()
 
-# 3. AUTHENTICATION FUNCTIONS def register_user(username, password):
+def rename_document(doc_id, new_name, user_id):
+    name = str(new_name or "").strip()
+    if not name or len(name) > MAX_DOC_NAME:
+        return False, f"Name must be 1 to {MAX_DOC_NAME} characters."
+    conn = get_db_connection()
+    if conn is None:
+        return False, "Database offline."
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT 1 FROM documents WHERE doc_id = %s AND user_id = %s", (doc_id, user_id))
+        if cursor.fetchone() is None:
+            return False, "Document not found."
+        cursor.execute("UPDATE documents SET display_name = %s WHERE doc_id = %s AND user_id = %s", (name, doc_id, user_id))
+        conn.commit()
+        return True, "Renamed."
+    finally:
+        conn.close()
+
+# 3. AUTHENTICATION FUNCTIONS
+def validate_credentials(username, password):
+    """Returns an error message, or None when the pair is acceptable for registration."""
+    if not username or not USERNAME_RE.match(username):
+        return "Username must be 3 to 50 characters: letters, numbers, dot, dash or underscore."
+    if not password or len(password) < MIN_PASSWORD:
+        return f"Password must be at least {MIN_PASSWORD} characters."
+    if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        return f"Password must be at most {MAX_PASSWORD_BYTES} bytes."
+    return None
+
 def register_user(username, password):
-    if not username or not password:
-        return False, "Username and password cannot be empty."
-    
+    problem = validate_credentials(username, password)
+    if problem:
+        return False, problem
+
     conn = get_db_connection()
     if not conn: return False, "Database offline."
-    
-    c = conn.cursor()
+
     hashed = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
     try:
+        c = conn.cursor()
         c.execute("INSERT INTO users (username, password_hash) VALUES (%s, %s)", (username, hashed))
         conn.commit()
         return True, "Success"
     except mysql.connector.Error as err:
         if err.errno == 1062: # Duplicate entry
             return False, "This username is already taken."
-        return False, f"Database error: {err}"
+        log.error("Registration failed: %s", err)
+        return False, "Registration failed. Please try again."
     finally:
         conn.close()
 
 def login_user(username, password):
-    conn = get_db_connection()
-    if not conn: return None
-    c = conn.cursor()
-    c.execute("SELECT user_id, password_hash FROM users WHERE username = %s", (username,))
-    result = c.fetchone()
-    conn.close()
-    
-    if result:
-        user_id, hashed = result
-        if bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8')):
-            return user_id
+    if not username or not password or len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        return None
+    row = _fetch("SELECT user_id, password_hash FROM users WHERE username = %s", (username,), one=True)
+    if row and bcrypt.checkpw(password.encode('utf-8'), row["password_hash"].encode('utf-8')):
+        return row["user_id"]
     return None
 
 def get_user_transactions(user_id):
     """Fetches all transactions for the user to populate the UI automatically."""
-    conn = get_db_connection()
-    # Using Dictionary=True makes it easy to convert to a DataFrame
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute("SELECT * FROM transactions WHERE user_id = %s ORDER BY date DESC", (user_id,))
-    data = cursor.fetchall()
-    conn.close()
-    return data
+    return _fetch("SELECT * FROM transactions WHERE user_id = %s ORDER BY date DESC, id DESC", (user_id,))
 
-def save_to_mysql(user_id, transactions, doc_id=None):
-    """Saves transactions and links them to a specific document parent."""
+def update_mysql_records(df, user_id):
+    """
+    Saves category edits from the Reconcile table. Only the category changes; only the user's own rows are touched.
+    Returns (rows_updated, message).
+    """
+    from logic.categorize import ALL_CATEGORIES
+    rows = [(row['category'], int(row['id']), user_id) for _, row in df.iterrows()]
+    bad = sorted({c for c, _, _ in rows if c not in ALL_CATEGORIES}, key=str)
+    if bad:
+        return 0, f"Unknown category: {', '.join(map(str, bad))}"
     conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    insert_query = """
-        INSERT INTO transactions (user_id, doc_id, date, description, amount, balance, category)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
-    """
-    
-    data_tuples = [
-        (user_id, doc_id, t['date'], t['description'], t['amount'], t['balance'], t.get('category', 'Uncategorized'))
-        for t in transactions
-    ]
-    
-    # Using executemany is 10x faster than a for-loop (Engineering Standard)
-    cursor.executemany(insert_query, data_tuples)
-    
-    conn.commit()
-    conn.close()
-
-def update_mysql_records(df):
-    """
-    Engineering Standard: Synchronizes the UI Dataframe changes back to MySQL.
-    This ensures user-edited categories are permanently saved.
-    """
-    conn = get_db_connection()
-    if not conn: return
-    cursor = conn.cursor()
-    
-    update_query = """
-        UPDATE transactions 
-        SET category = %s, description = %s 
-        WHERE id = %s
-    """
-    
-    # Convert dataframe rows to a list of tuples for batch processing
-    update_data = [
-        (row['category'], row['description'], row['id']) 
-        for _, row in df.iterrows()
-    ]
-    
+    if not conn: return 0, "Database offline."
     try:
-        cursor.executemany(update_query, update_data)
+        cursor = conn.cursor()
+        cursor.executemany("UPDATE transactions SET category = %s WHERE id = %s AND user_id = %s", rows)
         conn.commit()
-    except Exception as e:
-        print(f"Error updating records: {e}")
+        return len(rows), "Saved."
+    except mysql.connector.Error as e:
+        conn.rollback()
+        log.error("Category update failed: %s", e)
+        return 0, "Could not save the changes. Nothing was changed."
     finally:
         conn.close()
