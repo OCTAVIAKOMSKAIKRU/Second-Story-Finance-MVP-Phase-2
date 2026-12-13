@@ -114,3 +114,28 @@ def test_short_keywords_do_not_fire_inside_other_words():
 
 def test_credits_never_use_merchant_keywords():
     assert cat("REFUND CHECKERS", 100.0) == "Other Credits"
+
+
+# --- personal rules respect the direction of the money (as the Phase 2 rules did) ----------------------
+import json
+import logic.categorize as categorize_mod
+
+def _with_rules(tmp_path, monkeypatch, rules):
+    f = tmp_path / "user_rules.json"; f.write_text(json.dumps(rules), encoding="utf-8")
+    monkeypatch.setenv("SS_USER_RULES", str(f)); monkeypatch.setattr(categorize_mod, "_user", None)
+
+def test_income_rule_labels_only_money_in(tmp_path, monkeypatch):
+    _with_rules(tmp_path, monkeypatch, {"Monthly Income": ["NPF CREDIT"]})
+    assert cat("NPF CREDIT JHB INN CI EFT", 21339.80) == "Monthly Income"
+    assert cat("NPF CREDIT REFUND TO EMPLOYER", -100.0) == "General Spending"
+
+def test_spend_and_transfer_rules_label_only_money_out(tmp_path, monkeypatch):
+    _with_rules(tmp_path, monkeypatch, {"Internal Transfer": ["CASHSEND"], "Health & Insurance": ["INSTNTLIFE"]})
+    assert cat("CASHSEND DIGITAL ABSA", -500.0) == "Internal Transfer"
+    assert cat("CAN CASHSEND IB", 2000.0) == "Other Credits"             # money someone sent you
+    assert cat("UNPAID DEBIT INSTNTLIFE NOT PROVIDED", 530.93) == "Payment Reversal"
+
+def test_card_rule_payment_out_and_money_back_from_card(tmp_path, monkeypatch):
+    _with_rules(tmp_path, monkeypatch, {"Credit Card Payment": ["CARDREF123"]})
+    assert cat("JOURNAL DEBIT CARDREF123", -2083.0) == "Credit Card Payment"
+    assert cat("JOURNAL CREDIT CARDREF123", 500.0) == "Internal Transfer"

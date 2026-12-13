@@ -5,6 +5,7 @@ import json, os, re
 SET_ASIDE = {"Internal Transfer", "Credit Card Payment", "Payment Reversal", "Emergency Fund"}
 INCOME_CATS = {"Monthly Income", "Other Credits"}
 REVERSAL = "Payment Reversal"
+REVERSAL_WORDS = ["UNPAID", "UNSUCCESSFUL", "REVERSAL", "RETURNED"]
 SPEND_CATS = ["Rent & Accommodation", "Tax & Government", "Groceries & Essentials", "Transport & Travel",
               "Health & Insurance", "Entertainment", "Bank Fees", "General Spending"]
 ALL_CATEGORIES = SPEND_CATS + ["Monthly Income", "Other Credits", "Internal Transfer", "Credit Card Payment",
@@ -54,14 +55,24 @@ BANK_FEES = ["FEE", "CHARGES", "SMS NOTIFY", "NOTIFIC", "ADMIN CHARGE", "DEBIT I
 
 def categorize_transaction(description, amount):
     d = str(description).upper(); credit = amount > 0
+    # A failed debit order coming back is a reversal whatever else the line says.
+    if credit and _has(d, REVERSAL_WORDS): return REVERSAL
+    # Personal rules (config/user_rules.json) respect the direction of the money, as the Phase 2 rules did:
+    # income rules only label money in; card rules label payments, and money back from the card is a transfer;
+    # every other category only labels money out.
     for cat, words in _user_rules().items():
-        if _has(d, words):
+        if not _has(d, words):
+            continue
+        if cat in INCOME_CATS:
+            if credit: return cat
+        elif cat == "Credit Card Payment":
+            return "Internal Transfer" if credit else cat
+        elif not credit:
             return cat
     if not credit and _has(d, ["RENT"]): return "Rent & Accommodation"
     if not credit and "SARS" in d: return "Tax & Government"
     if _has(d, ["CREDIT CARD", "CARD PAYMENT", "DC INTERNAL"]):
         return "Internal Transfer" if credit else "Credit Card Payment"
-    if credit and _has(d, ["UNPAID", "UNSUCCESSFUL", "REVERSAL", "RETURNED"]): return REVERSAL
     if _has(d, ["TRANSFER TO", "TRANSFER FROM", "OWN ACCOUNT", "SAVINGS"]): return "Internal Transfer"
     if "EMERGENCY" in d: return "Internal Transfer" if credit else "Emergency Fund"
     if credit: return "Monthly Income" if _has(d, ["SALARY", "PAYROLL", "WAGES", "INCOME"]) else "Other Credits"
