@@ -1,7 +1,13 @@
 """One source of truth for categories. No personal identifiers live in this file.
 Your own recurring references (landlord, account numbers, employer) go in config/user_rules.json,
 which is git-ignored. See config/user_rules.example.json."""
+<<<<<<< HEAD
+
+import json, os
+
+=======
 import json, os, re
+>>>>>>> 930ea2264aae7b7d84e924bdde807ab23cec56ea
 SET_ASIDE = {"Internal Transfer", "Credit Card Payment", "Payment Reversal", "Emergency Fund"}
 INCOME_CATS = {"Monthly Income", "Other Credits"}
 REVERSAL = "Payment Reversal"
