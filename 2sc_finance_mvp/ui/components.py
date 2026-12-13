@@ -39,7 +39,7 @@ def review_ledger(d, report, key, on_review, animate=True, epoch=0):
                          cat_read=cat_read, cat_bal=categorize_transaction(r["description"], exp) if exp is not None else cat_read, matched=False))
     # epoch: bumped by the app after a failed save, so the component redraws and its button is usable again
     data = dict(mode="review", key=f"review-{key}", epoch=epoch, animate=animate, cats=ALL_CATEGORIES, setAside=sorted(SET_ASIDE), actions=ACTIONS,
-                report=dict(rows_read=report["rows_read"], duplicates_ignored=report["duplicates_ignored"]), months=[], rows=rows,
+                report=dict(rows_read=report["rows_read"], duplicates_ignored=report["duplicates_ignored"], info_skipped=report.get("info_skipped", 0)), months=[], rows=rows,
                 initial_review=dict(actions={}, cats={}))
     return _LEDGER(key=f"ledger_review_{key}", data=data, on_review_change=on_review, on_save_change=lambda: None)
 

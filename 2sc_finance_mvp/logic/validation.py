@@ -45,9 +45,13 @@ def prepare_statement(raw):
     n = len(d)
     d = d.drop_duplicates(subset=["date", "description", "amount", "balance"]).reset_index(drop=True)
     d = verify_running_balance(d)
+    # Notices with no money (SMS-count lines, "unsuccessful" notices): drop them only when the running balance
+    # confirms nothing moved. A zero line that shows a figure is flagged instead, so a misread still reaches the user.
+    info = (d["amount"] == 0) & (d["check"] == "ok")
+    d = d[~info].reset_index(drop=True)
     d["category"] = [categorize_transaction(x, y) for x, y in zip(d["description"], d["amount"])]
     d["action"] = d["check"].map(default_action)
-    rep = dict(rows_read=n, duplicates_ignored=n - len(d), verified=int((d["check"] == "ok").sum()), opening=int((d["check"] == "opening").sum()),
+    rep = dict(rows_read=n, info_skipped=int(info.sum()), duplicates_ignored=n - len(d) - int(info.sum()), verified=int((d["check"] == "ok").sum()), opening=int((d["check"] == "opening").sum()),
                needs_review=int(d["flagged"].sum()), set_aside=int(d["category"].isin(SET_ASIDE).sum()))
     return d, rep
 
