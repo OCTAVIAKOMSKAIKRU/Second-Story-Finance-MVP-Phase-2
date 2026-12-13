@@ -33,7 +33,9 @@ export default function (component) {
     const btn = root.querySelector('[data-save]');
     if (btn) btn.textContent = `Save ${rows.filter(r => !leftOut(r) && r.check !== 'opening').length} lines to ledger`;
     const hint = root.querySelector('.hint');
-    if (hint) hint.textContent = open ? `${open} line${open === 1 ? '' : 's'} flagged. Each has a suggested decision${decided ? `; you changed ${decided}` : ''}. Nothing is dropped unless you choose it.` : 'Every line agrees with the running balance.';
+    const info = data.report.info_skipped || 0;
+    const skipped = info ? ` ${info} notice line${info === 1 ? '' : 's'} with no money (for example SMS counts) ${info === 1 ? 'was' : 'were'} skipped; the balance confirms nothing moved.` : '';
+    if (hint) hint.textContent = (open ? `${open} line${open === 1 ? '' : 's'} flagged. Each has a suggested decision${decided ? `; you changed ${decided}` : ''}. Nothing is dropped unless you choose it.` : 'Every line agrees with the running balance.') + skipped;
   }
 
   function filters() {

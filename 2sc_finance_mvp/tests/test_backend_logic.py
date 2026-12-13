@@ -71,3 +71,46 @@ def test_other_credits_are_not_counted_as_income():
 def test_already_matched_payments_are_not_offered_again():
     df = pd.DataFrame(dict(id=[1, 2], amount=[-312.40, -312.40], receipt_matched=[1, 0]))
     assert list(candidate_matches(df, 312.40)["id"]) == [2]
+
+
+# --- notice lines and merchant keywords -------------------------------------------------------------
+from logic.categorize import categorize_transaction as cat
+
+def _stmt(rows):
+    return pd.DataFrame(rows, columns=["date", "description", "amount", "balance"])
+
+def test_zero_amount_notice_lines_are_skipped_when_the_balance_confirms_it():
+    d, rep = prepare_statement(_stmt([
+        ("2026-01-01", "BALANCE BROUGHT FORWARD", 0.0, 1000.0),
+        ("2026-01-02", "NOTIFIC FEE SMS NOTIFYME 33 SMS", 0.0, 1000.0),      # notice: nothing moved
+        ("2026-01-03", "CHECKERS", -100.0, 900.0)]))
+    assert rep["info_skipped"] == 1 and rep["duplicates_ignored"] == 0 and rep["rows_read"] == 3
+    assert "NOTIFIC FEE SMS NOTIFYME 33 SMS" not in list(d["description"])
+    assert list(apply_review(d)["description"]) == ["CHECKERS"]
+
+def test_zero_amount_line_is_kept_for_review_when_the_balance_moved():
+    d, rep = prepare_statement(_stmt([
+        ("2026-01-01", "BALANCE BROUGHT FORWARD", 0.0, 1000.0),
+        ("2026-01-02", "PURCHASE MISREAD", 0.0, 900.0)]))                     # balance says R100 left
+    assert rep["info_skipped"] == 0 and rep["needs_review"] == 1
+
+def test_zero_amount_line_showing_a_figure_is_kept_for_review():
+    d, rep = prepare_statement(_stmt([
+        ("2026-01-01", "BALANCE BROUGHT FORWARD", 0.0, 1000.0),
+        ("2026-01-02", "CARD PURCHASE 250.00", 0.0, 1000.0)]))
+    assert rep["info_skipped"] == 0 and rep["needs_review"] == 1
+
+def test_widened_merchant_keywords():
+    assert cat("POS PURCHASE (EFFEC 02/01/2026) KFC ROSEBANK", -89.9) == "Entertainment"
+    assert cat("POS PURCHASE SUPERSPAR MALL", -450.0) == "Groceries & Essentials"
+    assert cat("POS PURCHASE BP GARAGE N1", -600.0) == "Transport & Travel"
+    assert cat("ACB DEBIT:EXTERNAL INSTNTLIFE 123", -530.93) == "Health & Insurance"
+    assert cat("POS PURCHASE VIDA E CAFFE COFFEE", -45.0) == "Entertainment"   # not Bank Fees via 'COFFEE'
+
+def test_short_keywords_do_not_fire_inside_other_words():
+    assert cat("POS PURCHASE LAPTOPS DIRECT", -5000.0) == "General Spending"   # not TOPS, not BP
+    assert cat("POS PURCHASE BPAY SERVICES", -100.0) == "General Spending"
+    assert cat("POS PURCHASE TOTALSPORTS", -300.0) == "General Spending"
+
+def test_credits_never_use_merchant_keywords():
+    assert cat("REFUND CHECKERS", 100.0) == "Other Credits"
