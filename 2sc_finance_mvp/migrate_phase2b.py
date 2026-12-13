@@ -18,7 +18,7 @@ import mysql.connector
 from dotenv import load_dotenv
 
 load_dotenv()
-from database.db_manager import get_db_connection  # noqa: E402
+from database.db_manager import get_db_connection, missing_settings, settings_help  # noqa: E402
 from database.ingest import tx_hash  # noqa: E402
 
 def _columns(cur):
@@ -30,6 +30,8 @@ def _indexes(cur):
     return {r[2] for r in cur.fetchall()}
 
 def main(apply):
+    if missing_settings():
+        sys.exit(settings_help(missing_settings()))
     conn = get_db_connection()
     if conn is None:
         sys.exit("Could not connect. Check DB_HOST, DB_USER, DB_PASS, DB_NAME, DB_PORT.")

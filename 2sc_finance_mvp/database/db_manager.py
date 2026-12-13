@@ -15,7 +15,24 @@ USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,50}$")
 MIN_PASSWORD, MAX_PASSWORD_BYTES = 8, 72  # bcrypt only uses the first 72 bytes and newer versions refuse longer input
 MAX_DOC_NAME = 255
 
+REQUIRED_SETTINGS = ("DB_HOST", "DB_USER", "DB_PASS", "DB_NAME")
+
+def missing_settings():
+    """Names of required connection settings that are not set. Never returns their values."""
+    return [k for k in REQUIRED_SETTINGS if not (os.getenv(k) or "").strip()]
+
+def settings_help(missing):
+    return (f"Database settings missing: {', '.join(missing)}. "
+            "Create a file named .env (not .env.txt) in the project folder or the repository root, "
+            "with lines like DB_HOST=your-host, then restart. Without DB_HOST, MySQL on Windows "
+            "reports a confusing 'named pipe' error instead.")
+
 def get_db_connection():
+    missing = missing_settings()
+    if missing:  # fail clearly instead of letting the driver fall back to a local named pipe or socket
+        log.error(settings_help(missing))
+        st.error("The database is not configured on this computer. " + settings_help(missing))
+        return None
     try:
         return mysql.connector.connect(
             host=os.getenv("DB_HOST"),
