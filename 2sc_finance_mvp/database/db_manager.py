@@ -7,9 +7,25 @@ import mysql.connector
 import streamlit as st
 from dotenv import load_dotenv
 
-# Load variables from .env
-load_dotenv()
 log = logging.getLogger(__name__)
+
+# Connection settings come from environment variables (Docker / cloud set them directly) or from a .env file.
+# The .env is looked for in the repository root, then in the app folder. Real environment variables always win,
+# and a value found in the first file is not replaced by the second.
+_APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ENV_FILES = [os.path.join(os.path.dirname(_APP_DIR), ".env"), os.path.join(_APP_DIR, ".env")]
+
+def _env_problem(path):
+    """A reason this .env cannot be read, or None. Reads only the first bytes, never values."""
+    with open(path, "rb") as f:
+        head = f.read(4)
+    if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return f"{path} is saved as UTF-16 ('Unicode'). Open it in Notepad, Save As with Encoding UTF-8."
+    return None
+
+for _p in ENV_FILES:
+    if os.path.isfile(_p) and not _env_problem(_p):
+        load_dotenv(_p, encoding="utf-8-sig")  # utf-8-sig also accepts the byte-order mark Notepad can add
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,50}$")
 MIN_PASSWORD, MAX_PASSWORD_BYTES = 8, 72  # bcrypt only uses the first 72 bytes and newer versions refuse longer input
@@ -22,10 +38,19 @@ def missing_settings():
     return [k for k in REQUIRED_SETTINGS if not (os.getenv(k) or "").strip()]
 
 def settings_help(missing):
-    return (f"Database settings missing: {', '.join(missing)}. "
-            "Create a file named .env (not .env.txt) in the project folder or the repository root, "
-            "with lines like DB_HOST=your-host, then restart. Without DB_HOST, MySQL on Windows "
-            "reports a confusing 'named pipe' error instead.")
+    """Explains what is missing and what was found. Names files and keys only, never values."""
+    found = [p for p in ENV_FILES if os.path.isfile(p)]
+    problems = [m for m in (_env_problem(p) for p in found) if m]
+    if problems:
+        where = " ".join(problems)
+    elif found:
+        where = f"Read {' and '.join(found)}, but these keys are not in it. Check the spelling (KEY=value, no quotes)."
+    else:
+        others = [os.path.join(d, n) for d in (os.path.dirname(_APP_DIR), _APP_DIR) for n in (".env.txt", "env", "env.txt")
+                  if os.path.isfile(os.path.join(d, n))]
+        where = (f"No .env found. Looked for {' and '.join(ENV_FILES)}."
+                 + (f" Found {', '.join(others)} instead: rename it to .env." if others else ""))
+    return f"Database settings missing: {', '.join(missing)}. {where}"
 
 def get_db_connection():
     missing = missing_settings()
