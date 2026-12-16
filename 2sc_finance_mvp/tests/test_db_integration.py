@@ -1,0 +1,99 @@
+"""
+Runs the real database functions against a DISPOSABLE MySQL/MariaDB database. Skipped unless SS_TEST_DB=1.
+It creates and empties tables, so never point it at a database with real data:
+    SS_TEST_DB=1 DB_HOST=127.0.0.1 DB_PORT=3306 DB_USER=... DB_PASS=... DB_NAME=ss_test pytest tests/test_db_integration.py
+Synthetic data only.
+"""
+import os, sys
+import pytest
+if os.getenv("SS_TEST_DB") != "1":
+    pytest.skip("set SS_TEST_DB=1 and point DB_* at a disposable database", allow_module_level=True)
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+import pandas as pd
+from database import db_manager as db
+from database.ingest import save_statement
+from database.receipts import match_receipt
+
+def _rows(*items):
+    return pd.DataFrame([dict(date=pd.Timestamp(d), description=x, amount=a, balance=b, category="General Spending") for d, x, a, b in items])
+
+@pytest.fixture(scope="module")
+def users():
+    assert db.init_db()
+    conn = db.get_db_connection(); c = conn.cursor()
+    for t in ("transactions", "documents", "user_sessions", "receipts", "users"):
+        c.execute(f"DELETE FROM {t}")
+    conn.commit(); conn.close()
+    assert db.register_user("alice_t", "alice-password")[0] and db.register_user("bob_t", "bobby-password")[0]
+    return db.login_user("alice_t", "alice-password"), db.login_user("bob_t", "bobby-password")
+
+def test_init_db_is_idempotent(users):
+    assert db.init_db() and db.init_db()
+
+def test_credentials_are_validated(users):
+    assert db.register_user("x" * 60, "long-enough-pw")[0] is False
+    assert db.register_user("ok_name", "short")[0] is False
+    assert db.register_user("<b>x</b>", "long-enough-pw")[0] is False
+    assert db.register_user("alice_t", "alice-password") == (False, "This username is already taken.")
+    assert db.login_user("alice_t", "x" * 100) is None          # no bcrypt crash on >72 bytes
+    assert db.login_user("alice_t", "wrong-password") is None
+
+def test_statement_save_is_atomic_and_dedupes_across_statements(users):
+    a, _ = users
+    r1 = save_statement(a, "aug.pdf", "Statement Aug", "hash-aug", _rows(("2026-08-02", "RENT", -8200, 26700), ("2026-08-03", "SPAR", -100, 26600)))
+    assert r1["inserted"] == 2 and r1["already_in_ledger"] == 0
+    # overlapping statement: one line already stored
+    r2 = save_statement(a, "aug2.pdf", "Statement Aug 2", "hash-aug2", _rows(("2026-08-03", "SPAR", -100, 26600), ("2026-08-04", "BOLT", -50, 26550)))
+    assert r2["inserted"] == 1 and r2["already_in_ledger"] == 1
+    assert len(db.get_user_transactions(a)) == 3
+
+def test_failed_save_leaves_no_orphan_document(users):
+    a, _ = users
+    before = len(db.get_user_documents(a))
+    bad = _rows(("2026-08-05", "X", -1, 1)); bad.loc[0, "category"] = "C" * 80   # longer than VARCHAR(50)
+    with pytest.raises(Exception):
+        save_statement(a, "bad.pdf", "Bad", "hash-bad", bad)
+    assert len(db.get_user_documents(a)) == before and db.get_document_by_hash(a, "hash-bad") is None
+
+def test_users_cannot_touch_each_others_data(users):
+    a, b = users
+    tx = db.get_user_transactions(a)[0]; doc = db.get_user_documents(a)[0]
+    db.update_mysql_records(pd.DataFrame([dict(id=tx["id"], category="Entertainment")]), b)
+    assert db.rename_document(doc["doc_id"], "bob was here", b) == (False, "Document not found.")
+    assert db.delete_document_bundle(doc["doc_id"], b)[0] is False
+    assert match_receipt(b, tx["id"], "r.jpg", "Receipt", "hash-r-bob")[0] is False
+    after = {t["id"]: t for t in db.get_user_transactions(a)}
+    assert after[tx["id"]]["category"] == tx["category"] and db.get_user_documents(a)[0]["display_name"] == doc["display_name"]
+    assert db.get_user_transactions(b) == [] and db.get_document_by_hash(b, "hash-aug") is None
+
+def test_category_edits_are_validated_and_saved(users):
+    a, _ = users
+    tx = db.get_user_transactions(a)[0]
+    assert db.update_mysql_records(pd.DataFrame([dict(id=tx["id"], category="Not A Category")]), a)[0] == 0
+    assert db.update_mysql_records(pd.DataFrame([dict(id=tx["id"], category="Entertainment")]), a)[0] == 1
+    assert {t["id"]: t for t in db.get_user_transactions(a)}[tx["id"]]["category"] == "Entertainment"
+
+def test_rename_validates_and_saves(users):
+    a, _ = users
+    doc = db.get_user_documents(a)[0]
+    assert db.rename_document(doc["doc_id"], "   ", a)[0] is False
+    assert db.rename_document(doc["doc_id"], "August statement", a) == (True, "Renamed.")
+
+def test_receipt_match_unmatch_cycle(users):
+    a, _ = users
+    spar = next(t for t in db.get_user_transactions(a) if t["description"] == "SPAR")
+    assert match_receipt(a, spar["id"], "r.jpg", "Receipt R 100", "hash-r1") == (True, "Matched.")
+    assert match_receipt(a, spar["id"], "r2.jpg", "Receipt R 100", "hash-r2")[0] is False     # already matched
+    bolt = next(t for t in db.get_user_transactions(a) if t["description"] == "BOLT")
+    assert match_receipt(a, bolt["id"], "r.jpg", "Receipt", "hash-r1")[0] is False             # same image twice
+    receipt_doc = db.get_document_by_hash(a, "hash-r1")
+    assert receipt_doc["file_type"] == "receipt"
+    ok, _ = db.delete_document_bundle(receipt_doc["doc_id"], a)
+    spar_after = next(t for t in db.get_user_transactions(a) if t["id"] == spar["id"])
+    assert ok and not spar_after["receipt_matched"] and spar_after["receipt_doc_id"] is None   # payment is un-matched, not deleted
+
+def test_deleting_a_statement_removes_only_its_lines(users):
+    a, _ = users
+    doc = db.get_document_by_hash(a, "hash-aug2")
+    assert db.delete_document_bundle(doc["doc_id"], a)[0]
+    assert sorted(t["description"] for t in db.get_user_transactions(a)) == ["RENT", "SPAR"]
