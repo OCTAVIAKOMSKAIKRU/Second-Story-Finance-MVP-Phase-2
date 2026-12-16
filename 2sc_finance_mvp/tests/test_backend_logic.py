@@ -125,9 +125,9 @@ def _with_rules(tmp_path, monkeypatch, rules):
     monkeypatch.setenv("SS_USER_RULES", str(f)); monkeypatch.setattr(categorize_mod, "_user", None)
 
 def test_income_rule_labels_only_money_in(tmp_path, monkeypatch):
-    _with_rules(tmp_path, monkeypatch, {"Monthly Income": ["NPF CREDIT"]})
-    assert cat("NPF CREDIT JHB INN CI EFT", 21339.80) == "Monthly Income"
-    assert cat("NPF CREDIT REFUND TO EMPLOYER", -100.0) == "General Spending"
+    _with_rules(tmp_path, monkeypatch, {"Monthly Income": ["ACME CREDIT"]})
+    assert cat("ACME CREDIT JHB CI EFT", 30000.00) == "Monthly Income"
+    assert cat("ACME CREDIT REFUND TO EMPLOYER", -100.0) == "General Spending"
 
 def test_spend_and_transfer_rules_label_only_money_out(tmp_path, monkeypatch):
     _with_rules(tmp_path, monkeypatch, {"Internal Transfer": ["CASHSEND"], "Health & Insurance": ["INSTNTLIFE"]})
@@ -139,3 +139,52 @@ def test_card_rule_payment_out_and_money_back_from_card(tmp_path, monkeypatch):
     _with_rules(tmp_path, monkeypatch, {"Credit Card Payment": ["CARDREF123"]})
     assert cat("JOURNAL DEBIT CARDREF123", -2083.0) == "Credit Card Payment"
     assert cat("JOURNAL CREDIT CARDREF123", 500.0) == "Internal Transfer"
+
+# --- Phase 3a: personal rules passed in per user (synthetic descriptions only) -------------------------
+from logic.categorize import suggest_pattern, rule_can_apply, winning_rule
+from logic.validation import income_candidate
+
+def test_rules_passed_in_replace_the_file(tmp_path, monkeypatch):
+    _with_rules(tmp_path, monkeypatch, {"Monthly Income": ["ACME CREDIT"]})
+    assert cat("ACME CREDIT 0425 REF", 30000.0) == "Monthly Income"                # scripts: file fallback
+    assert cat("ACME CREDIT 0425 REF", 30000.0, {}) == "Other Credits"             # app: this user has no rules
+    assert cat("ACME CREDIT 0425 REF", 30000.0, {"Monthly Income": ["ACME CREDIT"]}) == "Monthly Income"
+
+def test_longest_rule_wins_whatever_the_order():
+    rules = {"Monthly Income": ["ACME"], "Other Credits": ["ACME REFUNDS"]}
+    assert cat("ACME REFUNDS DESK 22", 120.0, rules) == "Other Credits"
+    assert cat("ACME LTD SALARY RUN", 30000.0, rules) == "Monthly Income"
+    assert winning_rule("ACME REFUNDS DESK", 120.0, rules) == ("ACME REFUNDS", "Other Credits")
+
+def test_rules_still_respect_direction_and_reversals():
+    rules = {"Monthly Income": ["ACME"], "Groceries & Essentials": ["CORNER SHOP"]}
+    assert cat("ACME DEBIT ORDER", -50.0, rules) == "General Spending"
+    assert cat("UNPAID ACME", 50.0, rules) == "Payment Reversal"
+    assert cat("CORNER SHOP REFUND", 20.0, rules) == "Other Credits"
+    assert rule_can_apply("Monthly Income", 10.0) and not rule_can_apply("Monthly Income", -10.0)
+    assert rule_can_apply("Groceries & Essentials", -10.0) and not rule_can_apply("Groceries & Essentials", 10.0)
+    assert rule_can_apply("Credit Card Payment", 10.0) and rule_can_apply("Credit Card Payment", -10.0)
+    assert not rule_can_apply("Made Up", -10.0)
+
+def test_suggested_pattern_drops_references_and_dates():
+    assert suggest_pattern("ACME CREDIT JHB 4471 CI EFT") == "ACME CREDIT JHB"
+    assert suggest_pattern("  acme   payroll  ") == "ACME PAYROLL"
+    assert suggest_pattern("12345 ACME") == ""
+    assert len(suggest_pattern("A " * 40)) <= 40
+
+def _ledger(*items):
+    return pd.DataFrame([dict(date=pd.Timestamp(d), description=x, amount=a, category=c) for d, x, a, c in items])
+
+def test_income_candidate_prefers_the_repeating_payer():
+    df = _ledger(("2026-07-25", "ACME CREDIT 0725", 30000.0, "Other Credits"), ("2026-08-25", "ACME CREDIT 0825", 30000.0, "Other Credits"),
+                 ("2026-08-10", "FRIEND CASHSEND", 45000.0, "Other Credits"), ("2026-08-11", "SPAR", -200.0, "Groceries & Essentials"))
+    c = income_candidate(df, {})
+    assert c["pattern"] == "ACME CREDIT" and c["months"] == 2 and c["lines"] == 2 and c["amount"] == 30000.0
+
+def test_income_candidate_asks_once_and_only_when_needed():
+    df = _ledger(("2026-08-25", "ACME CREDIT 0825", 30000.0, "Other Credits"))
+    assert income_candidate(df, {})["pattern"] == "ACME CREDIT"
+    assert income_candidate(df, {"Other Credits": ["ACME CREDIT"]}) is None        # answered 'not income'
+    paid = pd.concat([df, _ledger(("2026-08-26", "WAGES", 100.0, "Monthly Income"))])
+    assert income_candidate(paid, {}) is None                                       # income already counted
+    assert income_candidate(_ledger(("2026-08-11", "SPAR", -200.0, "Groceries & Essentials")), {}) is None

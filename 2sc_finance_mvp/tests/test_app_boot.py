@@ -15,7 +15,9 @@ def boot():
     stub("logic.parsers", parse_absa_robust=lambda b: [], parse_receipt_ocr=lambda b: {"text": "", "amount": 0.0})
     stub("database.db_manager", init_db=lambda: True, login_user=lambda u, p: 1, register_user=lambda u, p: (True, "ok"), get_user_transactions=lambda uid: ROWS,
          get_user_documents=lambda uid: [dict(doc_id=1, display_name="Statement: Jan 26", upload_date=datetime.datetime(2026, 2, 1))], get_document_by_hash=lambda u, h: None,
-         delete_document_bundle=lambda *a: (True, "ok"), rename_document=lambda *a: (True, "ok"), update_mysql_records=lambda df, uid: (len(df), "ok"), get_db_connection=lambda: None)
+         delete_document_bundle=lambda *a: (True, "ok"), rename_document=lambda *a: (True, "ok"), update_mysql_records=lambda df, uid: (len(df), "ok"), get_db_connection=lambda: None,
+         get_user_rules=lambda uid: {}, list_user_rules=lambda uid: [], preview_rule=lambda *a: 0, remember_rule=lambda *a: (True, "ok", 0),
+         delete_user_rule=lambda *a: (True, "ok"))
     stub("database.ingest", save_statement=lambda *a: dict(doc_id=1, inserted=0, already_in_ledger=0)); stub("database.receipts", match_receipt=lambda *a: (True, "ok"))
 
 def test_logged_in_app_renders_without_errors():

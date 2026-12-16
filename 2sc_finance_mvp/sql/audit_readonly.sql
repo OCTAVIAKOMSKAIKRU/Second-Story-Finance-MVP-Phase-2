@@ -1,6 +1,6 @@
 -- =====================================================================
 -- SECOND STORY FINANCE - LEDGER AUDIT (READ ONLY)
--- Version 1.0 · schema: users, user_sessions, documents, transactions, receipts
+-- Version 1.0 · schema: users, user_sessions, documents, transactions, user_rules, receipts
 --
 -- Purpose  Check that the stored ledger obeys the app's rules before any
 --          figure from it is trusted, then report the KPIs the app shows,

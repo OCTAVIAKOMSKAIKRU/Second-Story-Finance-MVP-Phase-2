@@ -2,9 +2,11 @@ import hashlib
 import pandas as pd
 import streamlit as st
 from logic.parsers import parse_absa_robust, parse_receipt_ocr
-from logic.validation import prepare_statement, apply_review, with_categories, candidate_matches
+from logic.validation import prepare_statement, apply_review, with_categories, candidate_matches, income_candidate
+from logic.categorize import suggest_pattern, rule_can_apply, rule_label
 from database.db_manager import (init_db, login_user, register_user, get_user_transactions, get_user_documents,
-                                 get_document_by_hash, delete_document_bundle, rename_document, update_mysql_records)
+                                 get_document_by_hash, delete_document_bundle, rename_document, update_mysql_records,
+                                 get_user_rules, list_user_rules, preview_rule, remember_rule, delete_user_rule)
 from database.ingest import save_statement
 from database.receipts import match_receipt
 from security import is_locked, record_failure, reset_attempts
@@ -14,7 +16,7 @@ from ui.components import review_ledger, saved_ledger, reflect
 st.set_page_config(page_title="Second Story Finance", layout="wide")
 apply_theme()
 UPLOAD, CHECK, REFLECT, RECONCILE, VAULT = TABS = ["1 · Upload", "2 · Check", "3 · Reflect", "4 · Reconcile", "5 · Vault"]
-DEFAULTS = dict(user_id=None, username=None, pending=None, flash=None, goto=None, db_ready=False, up_nonce=0, rc_nonce=0, err=None, epoch=0)
+DEFAULTS = dict(user_id=None, username=None, pending=None, flash=None, goto=None, db_ready=False, up_nonce=0, rc_nonce=0, err=None, epoch=0, teach=None, asked=())
 for k, v in DEFAULTS.items():
     st.session_state.setdefault(k, v)
 if not st.session_state.db_ready:  # schema check once per session, not on every rerun
@@ -34,12 +36,12 @@ def fail(msg):
     st.session_state.err = msg; st.session_state.epoch += 1
     st.rerun()
 
-def load_ledger(uid):
+def load_ledger(uid, rules):
     rows = get_user_transactions(uid)
     if not rows: return pd.DataFrame()
     df = pd.DataFrame(rows)
     df["date"] = pd.to_datetime(df["date"]); df["amount"] = df["amount"].astype(float); df["balance"] = df["balance"].astype(float)
-    df = with_categories(df.drop_duplicates(subset=["date", "description", "amount", "balance"]))
+    df = with_categories(df.drop_duplicates(subset=["date", "description", "amount", "balance"]), rules)
     if "receipt_matched" not in df: df["receipt_matched"] = 0
     return df.sort_values("date")
 
@@ -48,9 +50,56 @@ def read_statement(name, fb, fh, replaces=None):
         data = parse_absa_robust(fb)
     if not data:
         st.error("We could not read any transactions from this file. Is it an ABSA PDF statement?"); return
-    d, rep = prepare_statement(pd.DataFrame(data))
+    d, rep = prepare_statement(pd.DataFrame(data), rules)  # rules: the signed-in user's own, loaded below
     st.session_state.pending = dict(hash=fh, name=name, df=d, report=rep, review={}, seen=False, replaces=replaces)
     done(f"Read {rep['rows_read']} lines. {rep['needs_review']} need your decision.", CHECK)
+
+def ask_remember():
+    """Reconcile: after a relabel, ask once whether to remember it for this user's future statements."""
+    t = st.session_state.teach
+    if not t: return
+    with st.container(border=True):
+        st.markdown(f"**Remember this for next time?** You labelled *{t['desc'][:70]}* as **{t['cat']}**.")
+        pat = st.text_input("Lines that contain these words", value=t["pattern"], key=f"teach_pat_{t['id']}",
+                            help="Keep the part that stays the same every month. Reference numbers and dates change.")
+        fits = rule_label(t["desc"], t["amount"], pat, t["cat"]) is not None
+        if not fits: st.warning("These words are not in this line, so the rule would never apply to it.")
+        else:
+            n = preview_rule(uid, pat, t["cat"])
+            st.caption("Future statements get this label automatically. "
+                       + (f"{n} other saved line{'s' if n != 1 else ''} will also change to {t['cat']}." if n else "No other saved lines change."))
+        c1, c2 = st.columns(2)
+        if c1.button("Remember", type="primary", disabled=not fits, use_container_width=True, key="teach_yes"):
+            ok, msg, n = remember_rule(uid, pat, t["cat"])
+            if not ok: st.error(msg); return
+            st.session_state.update(teach=None, asked=(*st.session_state.asked, t["pattern"]))
+            done(f"Remembered: lines with '{pat.strip().upper()}' are {t['cat']}." + (f" {n} other lines updated." if n else ""))
+        if c2.button("Just this line", use_container_width=True, key="teach_no"):
+            st.session_state.update(teach=None, asked=(*st.session_state.asked, t["pattern"])); st.rerun()
+
+def ask_income(df):
+    """Reflect: when nothing counts as income yet, ask once whether the likeliest credit is the salary.
+    Either answer is stored as a rule, so the same credit is never asked about again."""
+    c = income_candidate(df, rules)
+    if not c: return
+    with st.container(border=True):
+        st.markdown("**No income is counted yet.** Only lines labelled Monthly Income count, because money coming in "
+                    "is not always income. Is this your salary or regular income?")
+        seen = f"seen in {c['months']} months" if c["months"] > 1 else "seen once"
+        st.markdown(f"*{c['example'][:80]}* · **R {c['amount']:,.2f}** · {seen}")
+        pat = st.text_input("Remember lines that contain", value=c["pattern"], key=f"inc_pat_{c['pattern']}",
+                            help="Keep the payer's name. Reference numbers and dates change every month.")
+        fits = rule_label(c["example"], c["amount"], pat, "Monthly Income") is not None
+        if not fits: st.warning("These words are not in this line, so the rule would never apply to it.")
+        c1, c2 = st.columns(2)
+        if c1.button("Yes, count it as income", type="primary", disabled=not fits, use_container_width=True, key="inc_yes"):
+            ok, msg, n = remember_rule(uid, pat, "Monthly Income")
+            if ok: done(f"Income counted: {n} line{'s' if n != 1 else ''} now Monthly Income. Future statements follow.")
+            else: st.error(msg)
+        if c2.button("No, it is not income", disabled=not fits, use_container_width=True, key="inc_no"):
+            ok, msg, _ = remember_rule(uid, pat, "Other Credits")
+            if ok: done("Noted. Lines like this stay Other Credits and you will not be asked again.")
+            else: st.error(msg)
 
 # ---------------- AUTH
 if not st.session_state.user_id:
@@ -83,7 +132,8 @@ sidebar_logo(); st.sidebar.markdown(f"**User:** {st.session_state.username}")
 if st.sidebar.button("Logout"):
     for k in list(st.session_state.keys()): del st.session_state[k]
     st.rerun()
-df = load_ledger(uid)
+rules = get_user_rules(uid)  # this user's personal rules only; never a shared file
+df = load_ledger(uid, rules)
 if st.session_state.goto: st.session_state["main_tab"] = st.session_state.goto; st.session_state.goto = None
 if st.session_state.flash: st.toast(st.session_state.flash, icon=":material/check_circle:"); st.session_state.flash = None
 brand_header('Every line, checked <em class="ss">before it counts.</em>', "Upload a statement, review what does not add up, and see what you really earn, spend and save.")
@@ -149,13 +199,13 @@ with t_check:
         rkey = pend["hash"][:12]
         def keep_review(k=f"ledger_review_{rkey}"):
             st.session_state.pending["review"] = st.session_state[k]["review"]
-        res = review_ledger(pend["df"], pend["report"], rkey, keep_review, animate=not pend["seen"], epoch=st.session_state.epoch)
+        res = review_ledger(pend["df"], pend["report"], rkey, keep_review, animate=not pend["seen"], epoch=st.session_state.epoch, rules=rules)
         pend["seen"] = True
         if res.get("save") is not None:
             rv = res["save"] or {}
             actions = {int(k): v for k, v in (rv.get("actions") or {}).items()}
             cats = {int(k): v for k, v in (rv.get("cats") or {}).items()}
-            clean = apply_review(pend["df"], actions, cats)
+            clean = apply_review(pend["df"], actions, cats, rules)
             if clean.empty: fail("Every line was left out, so there is nothing to save.")
             else:
                 span = f"{clean['date'].min():%d %b %Y} to {clean['date'].max():%d %b %Y}"
@@ -183,6 +233,7 @@ with t_ref:
         empty("Your months appear here once a statement has been checked and saved.")
         if st.button("Go to Upload", key="ref_to_up"): done("Choose a statement to upload.", UPLOAD)
     else:
+        ask_income(df)
         reflect(df)
 
 # ---------------- 4 RECONCILE
@@ -192,12 +243,18 @@ with t_rec:
         empty("Your saved lines appear here.")
         if st.button("Go to Upload", key="rec_to_up"): done("Choose a statement to upload.", UPLOAD)
     else:
+        ask_remember()
         res = saved_ledger(df, epoch=st.session_state.epoch)
         change = res.get("recat")
         if change:
             row = df[df["id"] == int(change["id"])]
             n, msg = update_mysql_records(pd.DataFrame([dict(id=int(change["id"]), category=change["cat"])]), uid)
-            if n and not row.empty: done(f"Saved: {row.iloc[0]['description'][:40]} is now {change['cat']}.")
+            if n and not row.empty:
+                r = row.iloc[0]; pat = suggest_pattern(r["description"])
+                # ask once whether to remember it, if a rule could ever label lines like this one
+                if rule_can_apply(change["cat"], float(r["amount"])) and len(pat) >= 4 and pat not in st.session_state.asked:
+                    st.session_state.teach = dict(id=int(r["id"]), desc=str(r["description"]), amount=float(r["amount"]), cat=change["cat"], pattern=pat)
+                done(f"Saved: {r['description'][:40]} is now {change['cat']}.")
             else: fail(msg if not n else "That line is no longer in your ledger.")
 
 # ---------------- 5 VAULT
@@ -223,3 +280,15 @@ with t_vault:
                 ok, msg = delete_document_bundle(doc["doc_id"], uid)
                 if ok: done(f"Removed '{doc['display_name']}'.")
                 else: c3.error(msg)
+    my_rules = list_user_rules(uid)
+    if my_rules:
+        with st.expander(f"Your labelling rules ({len(my_rules)})"):
+            st.caption("Lines that contain these words get this label in every new statement. Only you see and use them. "
+                       "Forgetting a rule leaves the lines it already labelled as they are; change those in Reconcile.")
+            for r in my_rules:
+                a, b = st.columns([5, 1], vertical_alignment="center")
+                a.markdown(f"`{r['pattern']}` → **{r['category']}**")
+                if b.button("Forget", key=f"forget_{r['rule_id']}", use_container_width=True):
+                    ok, msg = delete_user_rule(uid, r["rule_id"])
+                    if ok: done(f"Forgot the rule for '{r['pattern']}'.")
+                    else: b.error(msg)

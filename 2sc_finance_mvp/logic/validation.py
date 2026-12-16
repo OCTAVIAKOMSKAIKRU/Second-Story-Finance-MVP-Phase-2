@@ -1,7 +1,7 @@
 """Data integrity: every line is checked against the running balance before it can reach the ledger."""
 import re
 import pandas as pd
-from logic.categorize import categorize_transaction, canonical, SET_ASIDE, REVERSAL, UNSET, ALL_CATEGORIES
+from logic.categorize import categorize_transaction, canonical, suggest_pattern, _has, SET_ASIDE, REVERSAL, UNSET, ALL_CATEGORIES
 
 TOL = 0.01
 _FIG = re.compile(r"\d{1,3}(?: \d{3})+[.,]\d{2}|\d+[.,]\d{2}")
@@ -39,7 +39,7 @@ def verify_running_balance(df, tol=TOL):
 def default_action(check):
     return USE_BAL if check == "mismatch" else (LEAVE_OUT if check not in ("ok", "opening") else "")
 
-def prepare_statement(raw):
+def prepare_statement(raw, rules=None):
     d = raw[["date", "description", "amount", "balance"]].copy()
     d["date"] = pd.to_datetime(d["date"]); d["amount"] = d["amount"].astype(float).round(2); d["balance"] = d["balance"].astype(float).round(2)
     n = len(d)
@@ -49,13 +49,13 @@ def prepare_statement(raw):
     # confirms nothing moved. A zero line that shows a figure is flagged instead, so a misread still reaches the user.
     info = (d["amount"] == 0) & (d["check"] == "ok")
     d = d[~info].reset_index(drop=True)
-    d["category"] = [categorize_transaction(x, y) for x, y in zip(d["description"], d["amount"])]
+    d["category"] = [categorize_transaction(x, y, rules) for x, y in zip(d["description"], d["amount"])]
     d["action"] = d["check"].map(default_action)
     rep = dict(rows_read=n, info_skipped=int(info.sum()), duplicates_ignored=n - len(d) - int(info.sum()), verified=int((d["check"] == "ok").sum()), opening=int((d["check"] == "opening").sum()),
                needs_review=int(d["flagged"].sum()), set_aside=int(d["category"].isin(SET_ASIDE).sum()))
     return d, rep
 
-def apply_review(d, actions=None, categories=None):
+def apply_review(d, actions=None, categories=None, rules=None):
     """actions: {row_index: action}. Defaults come from default_action. Nothing is dropped silently.
     categories: {row_index: category} chosen by the user during review; unknown categories are ignored.
     The opening-balance marker row (amount 0) is only there to verify the first line, so it is not stored."""
@@ -68,17 +68,17 @@ def apply_review(d, actions=None, categories=None):
         if act == USE_BAL and pd.notna(r["expected_amount"]): d.at[i, "amount"] = r["expected_amount"]
         keep.append(True)
     d = d[keep].copy()
-    d["category"] = [categorize_transaction(x, y) for x, y in zip(d["description"], d["amount"])]
+    d["category"] = [categorize_transaction(x, y, rules) for x, y in zip(d["description"], d["amount"])]
     for i, c in (categories or {}).items():
         if i in d.index and c in ALL_CATEGORIES:
             d.at[i, "category"] = c
     return d[["date", "description", "amount", "balance", "category"]].reset_index(drop=True)
 
-def with_categories(df):
+def with_categories(df, rules=None):
     """For rows read back from the database: keep the user's edits, only fill the blanks."""
     d = df.copy(); d["category"] = d["category"].map(canonical)
     blank = d["category"].isin(UNSET) | d["category"].isna()
-    d.loc[blank, "category"] = [categorize_transaction(x, y) for x, y in zip(d.loc[blank, "description"], d.loc[blank, "amount"].astype(float))]
+    d.loc[blank, "category"] = [categorize_transaction(x, y, rules) for x, y in zip(d.loc[blank, "description"], d.loc[blank, "amount"].astype(float))]
     return d
 
 def summarise(df, month=None):
@@ -110,3 +110,22 @@ def candidate_matches(df, receipt_amount, tol=TOL):
     if "receipt_matched" in d:
         d = d[d["receipt_matched"].fillna(0).astype(int) == 0]
     return d[(d["amount"].astype(float).abs() - float(receipt_amount)).abs() <= tol]
+
+def income_candidate(df, rules=None):
+    """When no line counts as income yet, the credit most likely to be the salary, so the app can ask once.
+    Credits already covered by a personal rule are never suggested again (answering 'not income' stores a rule too).
+    Prefers a payer seen in more months, then the larger amount. Returns None when there is nothing to ask."""
+    if df.empty: return None
+    amt = df["amount"].astype(float)
+    if ((amt > 0) & (df["category"] == "Monthly Income")).any(): return None
+    known = [w for ws in (rules or {}).values() for w in ws]
+    c = df[(amt > 0) & (df["category"] == "Other Credits")].copy()
+    c = c[[not _has(str(x).upper(), known) for x in c["description"]]] if known else c
+    c["pattern"] = c["description"].map(suggest_pattern)
+    c = c[c["pattern"].str.len() >= 4]
+    if c.empty: return None
+    g = c.groupby("pattern").agg(months=("date", lambda s: pd.to_datetime(s).dt.strftime("%Y-%m").nunique()),
+                                 amount=("amount", "max"), lines=("amount", "size"), example=("description", "first"))
+    top = g.sort_values(["months", "amount"], ascending=False).iloc[0]
+    return dict(pattern=str(top.name), example=str(top["example"]), amount=round(float(top["amount"]), 2),
+                months=int(top["months"]), lines=int(top["lines"]))

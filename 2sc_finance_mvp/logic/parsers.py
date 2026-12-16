@@ -5,7 +5,7 @@ import pandas as pd
 import pdfplumber
 
 # One categoriser for the whole app. Personal references (landlord, account numbers, employer)
-# belong in config/user_rules.json, which is git-ignored, never in this file.
+# are personal rules stored per user (the user_rules table), never in this file.
 from logic.categorize import categorize_transaction  # noqa: F401  (re-exported for older imports)
 
 OPENING_MARKERS = ("BALANCE BROUGHT FORWARD", "BAL BROUGHT FORWARD")

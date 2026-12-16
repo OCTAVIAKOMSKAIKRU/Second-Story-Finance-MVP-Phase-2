@@ -28,15 +28,15 @@ def _num(v):
 def _date(v):
     return pd.Timestamp(v).strftime("%d %b %Y")
 
-def review_ledger(d, report, key, on_review, animate=True, epoch=0):
+def review_ledger(d, report, key, on_review, animate=True, epoch=0, rules=None):
     """The demo's Check step for a statement that is not saved yet. Returns the component result (trigger: save)."""
     rows = []
     for i, r in d.iterrows():
         exp = _num(r["expected_amount"])
-        cat_read = categorize_transaction(r["description"], float(r["amount"]))
+        cat_read = categorize_transaction(r["description"], float(r["amount"]), rules)
         rows.append(dict(id=int(i), date_label=_date(r["date"]), month=pd.Timestamp(r["date"]).strftime("%Y-%m"), desc=str(r["description"]),
                          read=_num(r["amount"]), expected=exp, check=r["check"], issue=r["issue"], flagged=bool(r["flagged"]), action=r["action"],
-                         cat_read=cat_read, cat_bal=categorize_transaction(r["description"], exp) if exp is not None else cat_read, matched=False))
+                         cat_read=cat_read, cat_bal=categorize_transaction(r["description"], exp, rules) if exp is not None else cat_read, matched=False))
     # epoch: bumped by the app after a failed save, so the component redraws and its button is usable again
     data = dict(mode="review", key=f"review-{key}", epoch=epoch, animate=animate, cats=ALL_CATEGORIES, setAside=sorted(SET_ASIDE), actions=ACTIONS,
                 report=dict(rows_read=report["rows_read"], duplicates_ignored=report["duplicates_ignored"], info_skipped=report.get("info_skipped", 0)), months=[], rows=rows,

@@ -158,7 +158,21 @@ def init_db():
                 raise
             log.warning("uq_user_tx not created: duplicate tx_hash values exist. Run migrate_phase2b.py.")
 
-        # 5. Receipts Table (reserved for itemised receipts; not used by the app yet)
+        # 5. Personal rules, one set per user: lines whose description contains `pattern` get `category`
+        #    (direction rules in logic/categorize.rule_label). One category per pattern per user.
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_rules (
+            rule_id INT AUTO_INCREMENT PRIMARY KEY,
+            user_id INT NOT NULL,
+            pattern VARCHAR(100) NOT NULL,
+            category VARCHAR(50) NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_user_pattern (user_id, pattern),
+            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+        )
+    """)
+
+        # 6. Receipts Table (reserved for itemised receipts; not used by the app yet)
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS receipts (
             receipt_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -325,5 +339,97 @@ def update_mysql_records(df, user_id):
         conn.rollback()
         log.error("Category update failed: %s", e)
         return 0, "Could not save the changes. Nothing was changed."
+    finally:
+        conn.close()
+
+# --- PERSONAL RULES (one set per user; never shared between users) ---
+
+MIN_PATTERN, MAX_PATTERN = 4, 100
+
+def list_user_rules(user_id):
+    return _fetch("SELECT rule_id, pattern, category, created_at FROM user_rules WHERE user_id = %s ORDER BY pattern", (user_id,))
+
+def get_user_rules(user_id):
+    """{category: [patterns]} for categorize_transaction. Always a dict, so the app never falls back to a shared file."""
+    out = {}
+    for r in list_user_rules(user_id) or []:
+        out.setdefault(r["category"], []).append(r["pattern"])
+    return out
+
+def _rule_targets(cursor, user_id, pattern, category):
+    """The user's saved lines this rule would relabel: [(id, new_category)], only where the label changes.
+    The rule is weighed against the user's other rules exactly as categorize_transaction does."""
+    from logic.categorize import winning_rule
+    cursor.execute("SELECT pattern, category FROM user_rules WHERE user_id = %s", (user_id,))
+    rules = {}
+    for pat, cat in cursor.fetchall():
+        rules.setdefault(cat, []).append(pat)
+    rules.setdefault(category, [])
+    if pattern not in rules[category]:  # preview: the rule is not stored yet
+        rules = {c: [w for w in ws if w != pattern] for c, ws in rules.items()}; rules[category].append(pattern)
+    like = "%" + pattern.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    cursor.execute("SELECT id, description, amount, category FROM transactions WHERE user_id = %s AND UPPER(description) LIKE %s",
+                   (user_id, like))
+    out = []
+    for tx_id, desc, amount, current in cursor.fetchall():
+        hit = winning_rule(desc, float(amount), rules)  # a longer rule that also matches keeps its line
+        if hit and hit[0] == pattern and hit[1] != current:
+            out.append((int(tx_id), hit[1]))
+    return out
+
+def check_rule(pattern, category):
+    """Returns (normalised pattern, error message or None)."""
+    from logic.categorize import ALL_CATEGORIES, normalise_pattern
+    p = normalise_pattern(pattern)
+    if category not in ALL_CATEGORIES:
+        return p, "Unknown category."
+    if not MIN_PATTERN <= len(p) <= MAX_PATTERN:
+        return p, f"The words to remember must be {MIN_PATTERN} to {MAX_PATTERN} characters."
+    return p, None
+
+def preview_rule(user_id, pattern, category):
+    """How many saved lines remembering this rule would relabel. Changes nothing."""
+    p, problem = check_rule(pattern, category)
+    if problem: return 0
+    conn = get_db_connection()
+    if conn is None: return 0
+    try:
+        return len(_rule_targets(conn.cursor(), user_id, p, category))
+    finally:
+        conn.close()
+
+def remember_rule(user_id, pattern, category, relabel=True):
+    """Stores (or re-points) one personal rule and, in the same transaction, relabels the user's saved lines it covers.
+    Only this user's rows are read or changed. Returns (ok, message, lines_relabelled)."""
+    p, problem = check_rule(pattern, category)
+    if problem: return False, problem, 0
+    conn = get_db_connection()
+    if conn is None: return False, "Database offline.", 0
+    try:
+        cursor = conn.cursor()
+        cursor.execute("INSERT INTO user_rules (user_id, pattern, category) VALUES (%s, %s, %s) "
+                       "ON DUPLICATE KEY UPDATE category = VALUES(category)", (user_id, p, category))
+        targets = _rule_targets(cursor, user_id, p, category) if relabel else []
+        if targets:
+            cursor.executemany("UPDATE transactions SET category = %s WHERE id = %s AND user_id = %s",
+                               [(new, tx_id, user_id) for tx_id, new in targets])
+        conn.commit()
+        return True, "Remembered.", len(targets)
+    except mysql.connector.Error as e:
+        conn.rollback()
+        log.error("Saving a personal rule failed: %s", e)
+        return False, "Could not remember that. Nothing was changed.", 0
+    finally:
+        conn.close()
+
+def delete_user_rule(user_id, rule_id):
+    """Forgets one rule. Lines it already labelled keep their category."""
+    conn = get_db_connection()
+    if conn is None: return False, "Database offline."
+    try:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM user_rules WHERE rule_id = %s AND user_id = %s", (rule_id, user_id))
+        conn.commit()
+        return (True, "Forgotten.") if cursor.rowcount == 1 else (False, "Rule not found.")
     finally:
         conn.close()
