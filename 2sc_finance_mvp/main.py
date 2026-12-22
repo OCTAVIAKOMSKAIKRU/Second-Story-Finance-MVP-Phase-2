@@ -4,6 +4,7 @@ import streamlit as st
 from logic.parsers import parse_absa_robust, parse_receipt_ocr
 from logic.validation import prepare_statement, apply_review, with_categories, candidate_matches, income_candidate
 from logic.categorize import suggest_pattern, rule_can_apply, rule_label
+from logic.analytics import emit, new_anonymous_id
 from database.db_manager import (init_db, login_user, register_user, get_user_transactions, get_user_documents,
                                  get_document_by_hash, delete_document_bundle, rename_document, update_mysql_records,
                                  get_user_rules, list_user_rules, preview_rule, remember_rule, delete_user_rule)
@@ -16,7 +17,8 @@ from ui.components import review_ledger, saved_ledger, reflect
 st.set_page_config(page_title="Second Story Finance", layout="wide")
 apply_theme()
 UPLOAD, CHECK, REFLECT, RECONCILE, VAULT = TABS = ["1 · Upload", "2 · Check", "3 · Reflect", "4 · Reconcile", "5 · Vault"]
-DEFAULTS = dict(user_id=None, username=None, pending=None, flash=None, goto=None, db_ready=False, up_nonce=0, rc_nonce=0, err=None, epoch=0, teach=None, asked=())
+DEFAULTS = dict(user_id=None, username=None, pending=None, flash=None, goto=None, db_ready=False, up_nonce=0, rc_nonce=0, err=None, epoch=0, teach=None, asked=(),
+                anon_id=new_anonymous_id(), analytics_consent=False)  # no consent prompt yet: analytics stays off
 for k, v in DEFAULTS.items():
     st.session_state.setdefault(k, v)
 if not st.session_state.db_ready:  # schema check once per session, not on every rerun
@@ -30,6 +32,10 @@ def done(msg, goto=None):
     st.session_state.flash = msg
     if goto: st.session_state.goto = goto
     st.rerun()
+
+def track(name, **props):
+    """Product analytics (logic/analytics.py): counts only, sent only if configured and the user consented."""
+    emit(name, st.session_state.user_id, st.session_state.anon_id, st.session_state.analytics_consent, **props)
 
 def fail(msg):
     """A failed action: show the message on the next run and redraw the components, so their buttons are usable again."""
@@ -72,6 +78,7 @@ def ask_remember():
         if c1.button("Remember", type="primary", disabled=not fits, use_container_width=True, key="teach_yes"):
             ok, msg, n = remember_rule(uid, pat, t["cat"])
             if not ok: st.error(msg); return
+            track("rule_remembered", source="reconcile", lines_relabelled=n)
             st.session_state.update(teach=None, asked=(*st.session_state.asked, t["pattern"]))
             done(f"Remembered: lines with '{pat.strip().upper()}' are {t['cat']}." + (f" {n} other lines updated." if n else ""))
         if c2.button("Just this line", use_container_width=True, key="teach_no"):
@@ -94,10 +101,12 @@ def ask_income(df):
         c1, c2 = st.columns(2)
         if c1.button("Yes, count it as income", type="primary", disabled=not fits, use_container_width=True, key="inc_yes"):
             ok, msg, n = remember_rule(uid, pat, "Monthly Income")
+            if ok: track("income_answered", answer="yes"); track("rule_remembered", source="income_prompt", lines_relabelled=n)
             if ok: done(f"Income counted: {n} line{'s' if n != 1 else ''} now Monthly Income. Future statements follow.")
             else: st.error(msg)
         if c2.button("No, it is not income", disabled=not fits, use_container_width=True, key="inc_no"):
-            ok, msg, _ = remember_rule(uid, pat, "Other Credits")
+            ok, msg, n = remember_rule(uid, pat, "Other Credits")
+            if ok: track("income_answered", answer="no"); track("rule_remembered", source="income_prompt", lines_relabelled=n)
             if ok: done("Noted. Lines like this stay Other Credits and you will not be asked again.")
             else: st.error(msg)
 
@@ -123,7 +132,7 @@ if not st.session_state.user_id:
         if make:
             ok, msg = register_user(nu, np_)
             if ok:  # sign the new user straight in: one less step
-                st.session_state.update(user_id=login_user(nu, np_), username=nu); done("Account created. Start by uploading a statement.", UPLOAD)
+                st.session_state.update(user_id=login_user(nu, np_), username=nu); track("account_created"); done("Account created. Start by uploading a statement.", UPLOAD)
             else: st.error(msg)
     st.stop()
 
@@ -185,7 +194,7 @@ with t_up:
                 pick = st.selectbox("Which payment is this?", list(label), format_func=label.get)
                 if st.button("Match receipt to this payment", type="primary", use_container_width=True):
                     ok, msg = match_receipt(uid, int(pick), getattr(img, "name", None) or "receipt.jpg", f"Receipt R {amount:,.2f}", sha(ib))
-                    if ok: st.session_state.rc_nonce += 1; done(f"Receipt matched: {label[int(pick)]}")
+                    if ok: track("receipt_matched"); st.session_state.rc_nonce += 1; done(f"Receipt matched: {label[int(pick)]}")
                     else: st.error(msg)
 
 # ---------------- 2 CHECK
@@ -220,6 +229,8 @@ with t_check:
                     fail("The statement could not be saved. " + ("The old copy was already removed: press Save again to store the fresh read."
                          if replaced else "Nothing was stored, so you can try again."))
                 else:
+                    track("statement_saved", lines_saved=int(out["inserted"]), duplicates_skipped=int(out["already_in_ledger"]),
+                          months=int(clean["date"].dt.to_period("M").nunique()))
                     msg = f"Saved {out['inserted']} transactions."
                     if out["already_in_ledger"]: msg += f" {out['already_in_ledger']} were already in your ledger and were not added twice."
                     st.session_state.update(pending=None, up_nonce=st.session_state.up_nonce + 1); done(msg, REFLECT)
@@ -250,6 +261,7 @@ with t_rec:
             row = df[df["id"] == int(change["id"])]
             n, msg = update_mysql_records(pd.DataFrame([dict(id=int(change["id"]), category=change["cat"])]), uid)
             if n and not row.empty:
+                track("line_relabelled")
                 r = row.iloc[0]; pat = suggest_pattern(r["description"])
                 # ask once whether to remember it, if a rule could ever label lines like this one
                 if rule_can_apply(change["cat"], float(r["amount"])) and len(pat) >= 4 and pat not in st.session_state.asked:

@@ -1,0 +1,25 @@
+name: warehouse
+# The Dataform project in warehouse/ must compile, and its event list must match the app's.
+# Needs no GCP credentials and touches no data.
+on:
+  push:
+    paths: ["warehouse/**", "2sc_finance_mvp/logic/analytics.py", "2sc_finance_mvp/tests/test_warehouse_events.py", ".github/workflows/warehouse.yml"]
+  pull_request:
+    paths: ["warehouse/**", "2sc_finance_mvp/logic/analytics.py", "2sc_finance_mvp/tests/test_warehouse_events.py", ".github/workflows/warehouse.yml"]
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (same pin as the Homes repo)
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Compile (Dataform CLI pinned to the project's core version; needs Node 24.15+)
+        working-directory: warehouse
+        run: npx --yes @dataform/cli@3.3.0 compile .
+      - name: The warehouse accepts exactly the app's events
+        working-directory: 2sc_finance_mvp
+        run: python -m pip install --quiet pytest && python -m pytest -q tests/test_warehouse_events.py

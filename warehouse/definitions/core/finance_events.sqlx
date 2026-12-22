@@ -1,0 +1,71 @@
+config {
+  type: "incremental",
+  schema: "finance_core",
+  description: "One row per Finance event (event_id), clock-checked, with funnel stage and typed properties. The raw properties JSON is not copied: only the allowed fields, read on known paths (Q6), plus the NAMES of any keys that should not be there.",
+  uniqueKey: ["event_id"],
+  bigquery: {
+    partitionBy: "event_date",
+    clusterBy: ["event_name", "anonymous_id"],
+    requirePartitionFilter: true,
+    partitionExpirationDays: 400,
+    // A late event lands at most 7 days behind its publish_time (clock check below) plus the lookback window.
+    updatePartitionFilter: "event_date >= DATE_SUB(CURRENT_DATE('Africa/Johannesburg'), INTERVAL 11 DAY)",
+    labels: { brand: "finance", layer: "core" }
+  },
+  tags: ["finance"]
+}
+
+js {
+  const { eventsSql } = require("includes/finance");
+  const v = dataform.projectConfig.vars;
+}
+
+-- Q1: one universe. Q5: filtered on the raw partition column.
+WITH src AS (
+  SELECT *
+  FROM ${ref({ schema: "finance_raw", name: "events" })}
+  WHERE publish_time >= ${when(incremental(),
+    `TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${Number(v.lookback_days)} DAY)`,
+    `TIMESTAMP('${v.history_start}')`)}
+    AND event_id IS NOT NULL
+  -- Q7: Pub/Sub delivers at least once. The first copy received wins; message_id breaks exact ties.
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY event_id ORDER BY publish_time, message_id) = 1
+),
+-- Q11: taxonomy and allowed keys are data in includes/finance.js. Unknown names are KEPT with stage NULL and fail an assertion.
+taxonomy AS (SELECT * FROM ${eventsSql()}),
+checked AS (
+  SELECT
+    s.*,
+    t.stage,
+    -- An app clock can be wrong. Trust it only within [publish_time - 7 days, publish_time + 1 hour].
+    s.event_ts IS NULL OR s.event_ts NOT BETWEEN TIMESTAMP_SUB(s.publish_time, INTERVAL 7 DAY)
+                                         AND TIMESTAMP_ADD(s.publish_time, INTERVAL 1 HOUR) AS clock_corrected,
+    -- Names only, never values: a key outside the allow-list is reported, and its value goes no further.
+    ARRAY(SELECT k FROM UNNEST(JSON_KEYS(s.properties, 1)) AS k
+          WHERE k NOT IN UNNEST(IFNULL(t.allowed_keys, CAST([] AS ARRAY<STRING>))) ORDER BY k) AS unexpected_keys
+  FROM src AS s
+  LEFT JOIN taxonomy AS t USING (event_name)
+)
+SELECT
+  event_id,
+  DATE(IF(clock_corrected, publish_time, event_ts), '${v.local_tz}') AS event_date,   -- Q4: local day, stated
+  IF(clock_corrected, publish_time, event_ts) AS event_ts,                           -- UTC
+  publish_time AS received_at,                                                       -- UTC
+  clock_corrected,
+  event_name,
+  stage,                                    -- NULL = unmapped: assert_finance_events fails; the row is not lost
+  product,
+  anonymous_id,
+  user_key,
+  consent_version,
+  -- statement_saved
+  SAFE_CAST(JSON_VALUE(properties, '$.lines_saved') AS INT64) AS lines_saved,
+  SAFE_CAST(JSON_VALUE(properties, '$.duplicates_skipped') AS INT64) AS duplicates_skipped,
+  SAFE_CAST(JSON_VALUE(properties, '$.months') AS INT64) AS months_in_statement,
+  -- rule_remembered
+  JSON_VALUE(properties, '$.source') AS rule_source,
+  SAFE_CAST(JSON_VALUE(properties, '$.lines_relabelled') AS INT64) AS lines_relabelled,
+  -- income_answered
+  JSON_VALUE(properties, '$.answer') AS income_answer,
+  unexpected_keys
+FROM checked

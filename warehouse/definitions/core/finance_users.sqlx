@@ -1,0 +1,33 @@
+config {
+  type: "table",
+  schema: "finance_core",
+  description: "One row per signed-in user_key (pseudonymous). Rebuilt in full from finance_sessions each run (D4: small, always correct), so it covers the sessions table's retention (about 25 months).",
+  bigquery: {
+    clusterBy: ["user_key"],
+    labels: { brand: "finance", layer: "core" }
+  },
+  tags: ["finance"]
+}
+
+js { const v = dataform.projectConfig.vars; }
+
+WITH s AS (
+  SELECT * FROM ${ref("finance_sessions")}
+  WHERE session_date >= DATE('${v.history_start}') AND user_key IS NOT NULL
+)
+SELECT
+  user_key,
+  MIN(started_at) AS first_seen_at,
+  MAX(ended_at) AS last_seen_at,
+  COUNT(*) AS sessions,
+  COUNT(DISTINCT session_date) AS active_days,
+  MIN(IF(statements_saved > 0, started_at, NULL)) AS first_statement_session_at,
+  SUM(statements_saved) AS statements_saved,
+  SUM(lines_saved) AS lines_saved,
+  SUM(lines_relabelled_by_hand) AS lines_relabelled_by_hand,
+  SUM(rules_from_reconcile + rules_from_income_prompt) AS rules_remembered,
+  SUM(receipts_matched) AS receipts_matched,
+  -- Q9: the user's latest answer to "is this your income?", NULL if never asked.
+  ARRAY_AGG(last_income_answer IGNORE NULLS ORDER BY started_at DESC, session_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS income_answer
+FROM s
+GROUP BY user_key

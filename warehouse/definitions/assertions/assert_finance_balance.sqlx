@@ -1,0 +1,34 @@
+config {
+  type: "assertion",
+    description: "Any row fails the run. Reconciliation (D5) on the closed days of the window: events in = events in sessions, and statements saved in the daily report = statement_saved events.",
+  tags: ["finance"]
+}
+
+js { const v = dataform.projectConfig.vars; }
+
+-- Closed days only: today is still filling. Sessions are dated by their start, so one crossing midnight moves its
+-- later events a day; allow 1% on the session check. Statements are counted exactly.
+WITH days AS (
+  SELECT d FROM UNNEST(GENERATE_DATE_ARRAY(
+    DATE_SUB(CURRENT_DATE('${v.local_tz}'), INTERVAL ${Number(v.lookback_days)} DAY),
+    DATE_SUB(CURRENT_DATE('${v.local_tz}'), INTERVAL 1 DAY))) AS d
+),
+ev AS (
+  SELECT event_date AS d, COUNT(*) AS events, COUNTIF(event_name = 'statement_saved') AS statements
+  FROM ${ref("finance_events")} WHERE event_date IN (SELECT d FROM days) GROUP BY d
+),
+se AS (
+  SELECT session_date AS d, SUM(events) AS events
+  FROM ${ref("finance_sessions")} WHERE session_date IN (SELECT d FROM days) GROUP BY d
+),
+rp AS (
+  SELECT day AS d, statements_saved AS statements
+  FROM ${ref("finance_daily")} WHERE day IN (SELECT d FROM days)
+)
+SELECT 'events not all in sessions' AS problem, days.d AS day, IFNULL(ev.events, 0) AS expected, IFNULL(se.events, 0) AS found
+FROM days LEFT JOIN ev USING (d) LEFT JOIN se USING (d)
+WHERE ABS(IFNULL(ev.events, 0) - IFNULL(se.events, 0)) > 0.01 * GREATEST(IFNULL(ev.events, 0), 1)
+UNION ALL
+SELECT 'report statements differ from events', days.d, IFNULL(ev.statements, 0), IFNULL(rp.statements, 0)
+FROM days LEFT JOIN ev USING (d) LEFT JOIN rp USING (d)
+WHERE IFNULL(ev.statements, 0) != IFNULL(rp.statements, 0)

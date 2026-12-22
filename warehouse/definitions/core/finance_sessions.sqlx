@@ -1,0 +1,75 @@
+config {
+  type: "incremental",
+  schema: "finance_core",
+  description: "One row per Finance session: a new session after session_gap_minutes without an event, per anonymous_id. What the user did in it, as flags and counts. No money.",
+  uniqueKey: ["session_id"],
+  bigquery: {
+    partitionBy: "session_date",
+    clusterBy: ["user_key"],
+    requirePartitionFilter: true,
+    partitionExpirationDays: 760,   // about 25 months (warehouse/README.md)
+    updatePartitionFilter: "session_date >= DATE_SUB(CURRENT_DATE('Africa/Johannesburg'), INTERVAL 5 DAY)",
+    labels: { brand: "finance", layer: "core" }
+  },
+  tags: ["finance"]
+}
+
+js {
+  const v = dataform.projectConfig.vars;
+  const lb = Number(v.lookback_days);
+  const gap = Number(v.session_gap_minutes);
+}
+
+-- Read one day more than we write, so a session that started just before the window is seen whole.
+WITH ev AS (
+  SELECT *
+  FROM ${ref("finance_events")}
+  WHERE event_date >= ${when(incremental(),
+    `DATE_SUB(CURRENT_DATE('${v.local_tz}'), INTERVAL ${lb + 1} DAY)`, `DATE('${v.history_start}')`)}
+),
+marked AS (
+  SELECT *,
+    -- 1 starts a session: the first event, or the first after a gap longer than session_gap_minutes.
+    IF(TIMESTAMP_DIFF(event_ts, LAG(event_ts) OVER w, SECOND) <= ${gap * 60}, 0, 1) AS is_start
+  FROM ev
+  WINDOW w AS (PARTITION BY anonymous_id ORDER BY event_ts, event_id)               -- Q7
+),
+numbered AS (
+  SELECT *, SUM(is_start) OVER (PARTITION BY anonymous_id ORDER BY event_ts, event_id) AS session_seq
+  FROM marked
+),
+sessions AS (
+  SELECT
+    anonymous_id,
+    session_seq,
+    MIN(event_ts) AS started_at,
+    MAX(event_ts) AS ended_at,
+    COUNT(*) AS events,
+    -- Q9: an explicit rule: the last user_key seen in the session.
+    ARRAY_AGG(user_key IGNORE NULLS ORDER BY event_ts DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS user_key,
+    COUNTIF(event_name = 'account_created') AS accounts_created,
+    COUNTIF(event_name = 'statement_saved') AS statements_saved,
+    SUM(lines_saved) AS lines_saved,                         -- NULL when no statement was saved (Q8)
+    SUM(duplicates_skipped) AS duplicates_skipped,
+    COUNTIF(event_name = 'line_relabelled') AS lines_relabelled_by_hand,
+    COUNTIF(event_name = 'rule_remembered' AND rule_source = 'reconcile') AS rules_from_reconcile,
+    COUNTIF(event_name = 'rule_remembered' AND rule_source = 'income_prompt') AS rules_from_income_prompt,
+    SUM(IF(event_name = 'rule_remembered', lines_relabelled, NULL)) AS lines_relabelled_by_rules,
+    COUNTIF(income_answer = 'yes') AS income_answered_yes,
+    COUNTIF(income_answer = 'no') AS income_answered_no,
+    -- Q9: the last answer in the session wins.
+    ARRAY_AGG(income_answer IGNORE NULLS ORDER BY event_ts DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS last_income_answer,
+    COUNTIF(event_name = 'receipt_matched') AS receipts_matched,
+    LOGICAL_OR(stage = 'activation') AS reached_activation,
+    LOGICAL_OR(stage = 'intent') AS reached_intent
+  FROM numbered
+  GROUP BY anonymous_id, session_seq
+)
+SELECT
+  TO_HEX(SHA256(CONCAT(anonymous_id, '|', FORMAT_TIMESTAMP('%FT%H:%M:%E6SZ', started_at)))) AS session_id,
+  DATE(started_at, '${v.local_tz}') AS session_date,        -- Q4: local day of the start
+  * EXCEPT (session_seq),
+  IF(events = 1, NULL, TIMESTAMP_DIFF(ended_at, started_at, SECOND)) AS duration_s   -- Q8: one event = unknown length
+FROM sessions
+${when(incremental(),
+  `WHERE DATE(started_at, '${v.local_tz}') >= DATE_SUB(CURRENT_DATE('${v.local_tz}'), INTERVAL ${lb} DAY)`)}

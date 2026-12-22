@@ -1,0 +1,35 @@
+config {
+  type: "table",
+  schema: "finance_marts",
+  description: "What the Finance dashboard reads: one row per local day. Visitors, the funnel and product use. Small, pre-aggregated, no user_key, no money.",
+  bigquery: {
+    partitionBy: "day",
+    labels: { brand: "finance", layer: "marts" }
+  },
+  tags: ["finance"]
+}
+
+js { const v = dataform.projectConfig.vars; }
+
+SELECT
+  session_date AS day,
+  COUNT(*) AS sessions,
+  COUNT(DISTINCT anonymous_id) AS visitors,
+  COUNT(DISTINCT user_key) AS signed_in_users,
+  SUM(accounts_created) AS accounts_created,
+  SUM(statements_saved) AS statements_saved,
+  IFNULL(SUM(lines_saved), 0) AS lines_saved,
+  IFNULL(SUM(duplicates_skipped), 0) AS duplicates_skipped,
+  SUM(lines_relabelled_by_hand) AS lines_relabelled_by_hand,
+  SUM(rules_from_reconcile) AS rules_from_reconcile,
+  SUM(rules_from_income_prompt) AS rules_from_income_prompt,
+  SUM(income_answered_yes) AS income_answered_yes,
+  SUM(income_answered_no) AS income_answered_no,
+  SUM(receipts_matched) AS receipts_matched,
+  COUNTIF(reached_activation) AS activated_sessions,
+  COUNTIF(reached_intent) AS intent_sessions,
+  SAFE_DIVIDE(COUNTIF(reached_activation), COUNT(*)) AS activation_rate,             -- Q8: NULL, not 0, with no sessions
+  APPROX_QUANTILES(duration_s, 2)[SAFE_OFFSET(1)] AS median_duration_s               -- one-event sessions are left out
+FROM ${ref("finance_sessions")}
+WHERE session_date >= DATE('${v.history_start}')
+GROUP BY day
