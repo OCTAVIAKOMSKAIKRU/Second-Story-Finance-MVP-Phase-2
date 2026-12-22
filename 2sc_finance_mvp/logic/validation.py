@@ -96,6 +96,27 @@ def summarise(df, month=None):
                 rate=round(float((income - spend) / income * 100), 1) if income > 0 else 0.0,
                 set_aside=set_aside, other_credits=round(float(other_credits), 2), emergency=round(set_aside.get("Emergency Fund", 0.0), 2))
 
+def ledger_frame(rows, rules=None):
+    """The user's stored transactions (rows from get_user_transactions) as the ledger every view reads: typed, without
+    repeated lines, blanks categorised with the user's rules, oldest first. Empty DataFrame when there are none."""
+    if not rows: return pd.DataFrame()
+    df = pd.DataFrame(rows)
+    df["date"] = pd.to_datetime(df["date"]); df["amount"] = df["amount"].astype(float); df["balance"] = df["balance"].astype(float)
+    df = with_categories(df.drop_duplicates(subset=["date", "description", "amount", "balance"]), rules)
+    if "receipt_matched" not in df: df["receipt_matched"] = 0
+    return df.sort_values("date")
+
+def period_summary(d):
+    """Every Reflect figure for one period of the ledger (all months, or one month)."""
+    s = summarise(d)
+    by_cat, returned = spend_by_category(d)
+    cat, amt = d["category"], d["amount"].astype(float)
+    return dict(income=s["income"], spend=s["spend"], net=s["net"], rate=s["rate"], other_credits=s["other_credits"], emergency=s["emergency"],
+                set_aside=s["set_aside"], by_cat=by_cat, returned=returned,
+                rent=round(float(-amt[(cat == "Rent & Accommodation") & (amt < 0)].sum()), 2),
+                card=round(float(-amt[(cat == "Credit Card Payment") & (amt < 0)].sum()), 2),
+                receipts=int((d.get("receipt_matched", pd.Series(0, index=d.index)).fillna(0).astype(int) == 1).sum()))
+
 def spend_by_category(df):
     """Real spending per category (debits that are not set aside), plus what came back as reversals.
     sum(by_cat) - returned == summarise(df)['spend'] whenever spending is positive."""

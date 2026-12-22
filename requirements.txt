@@ -9,6 +9,10 @@ mysql-connector-python>=9.0
 bcrypt>=4.1
 python-dotenv>=1.0
 pdfplumber>=0.11
+# The API (api/) and serve.py use these directly. Streamlit already installs them; they are listed so the direct use
+# is visible and a Streamlit change cannot drop them silently.
+starlette>=0.40
+python-multipart>=0.0.18
 
 # Receipt photo reading (optional: without these the app asks for the amount by hand).
 # pytesseract also needs the Tesseract program installed on the machine.

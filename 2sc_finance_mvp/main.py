@@ -2,7 +2,7 @@ import hashlib
 import pandas as pd
 import streamlit as st
 from logic.parsers import parse_absa_robust, parse_receipt_ocr
-from logic.validation import prepare_statement, apply_review, with_categories, candidate_matches, income_candidate
+from logic.validation import prepare_statement, apply_review, ledger_frame, candidate_matches, income_candidate
 from logic.categorize import suggest_pattern, rule_can_apply, rule_label
 from logic.analytics import (emit, new_anonymous_id, PURPOSE, CONSENT_VERSION, CONSENT_TEXT, consent_given,
                              needs_consent_prompt, analytics_configured)
@@ -65,13 +65,7 @@ def fail(msg):
     st.rerun()
 
 def load_ledger(uid, rules):
-    rows = get_user_transactions(uid)
-    if not rows: return pd.DataFrame()
-    df = pd.DataFrame(rows)
-    df["date"] = pd.to_datetime(df["date"]); df["amount"] = df["amount"].astype(float); df["balance"] = df["balance"].astype(float)
-    df = with_categories(df.drop_duplicates(subset=["date", "description", "amount", "balance"]), rules)
-    if "receipt_matched" not in df: df["receipt_matched"] = 0
-    return df.sort_values("date")
+    return ledger_frame(get_user_transactions(uid), rules)
 
 def read_statement(name, fb, fh, replaces=None):
     with st.spinner("Reading each line and checking it against your running balance..."):
