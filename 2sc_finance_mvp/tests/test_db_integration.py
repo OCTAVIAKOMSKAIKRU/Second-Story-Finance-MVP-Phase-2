@@ -150,3 +150,44 @@ def test_consent_is_append_only_and_the_latest_answer_wins(users):
     c.execute("SELECT COUNT(*) FROM consent_log WHERE user_id = %s", (a,)); assert c.fetchone()[0] == 2   # history kept
     conn.close()
     assert db.record_consent(a, "", "v1", True)[0] is False and db.record_consent(a, "analytics", "v" * 31, True)[0] is False
+
+def _threads(c):
+    c.execute("SHOW STATUS LIKE 'Threads_connected'"); return int(c.fetchone()[1])
+
+def test_connections_come_from_one_pool_and_are_reused(users):
+    a, _ = users
+    probe = db.get_db_connection(); c = probe.cursor(); before = _threads(c)
+    for _ in range(40):                       # each call borrows and returns a pooled connection
+        db.get_user_documents(a); db.list_user_rules(a)
+    assert _threads(c) <= before + 1          # not 80 new connections: at most one more pooled one
+    probe.close()
+
+def test_a_returned_connection_drops_uncommitted_work(users):
+    a, _ = users
+    conn = db.get_db_connection(); c = conn.cursor()
+    c.execute("INSERT INTO user_rules (user_id, pattern, category) VALUES (%s, 'POOL ROLLBACK', 'Groceries')", (a,))
+    conn.close()                              # never committed
+    assert not any(r["pattern"] == "POOL ROLLBACK" for r in db.list_user_rules(a))
+
+def test_lockout_lives_in_the_database(users, monkeypatch):
+    monkeypatch.setitem(sys.modules, "database.db_manager", db)   # test_app_boot may have left a stub there
+    from security import is_locked, record_failure, reset_attempts, MAX_ATTEMPTS
+    db.clear_failed_logins("lock_t"); db.clear_failed_logins("other_t")
+    for _ in range(MAX_ATTEMPTS - 1): record_failure("lock_t")
+    assert not is_locked("lock_t")
+    record_failure("Lock_T ")                 # same username, other case and spacing
+    assert is_locked("lock_t") and is_locked("LOCK_T") and not is_locked("other_t")
+    conn = db.get_db_connection(); c = conn.cursor()
+    c.execute("SELECT COUNT(*) FROM login_attempts WHERE key_hash LIKE %s", ("%lock%",)); assert c.fetchone()[0] == 0  # hashed, not readable
+    conn.close()
+    reset_attempts("lock_t"); assert not is_locked("lock_t")
+
+def test_old_failures_do_not_lock(users, monkeypatch):
+    monkeypatch.setitem(sys.modules, "database.db_manager", db)
+    from security import is_locked, MAX_ATTEMPTS
+    db.clear_failed_logins("old_t")
+    conn = db.get_db_connection(); c = conn.cursor()
+    c.executemany("INSERT INTO login_attempts (key_hash, attempted_at) VALUES (%s, NOW() - INTERVAL 10 MINUTE)",
+                  [(db._attempt_key("old_t"),)] * MAX_ATTEMPTS)
+    conn.commit(); conn.close()
+    assert not is_locked("old_t")             # outside the five-minute window

@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import os
 import re
@@ -6,6 +7,7 @@ import bcrypt
 import mysql.connector
 import streamlit as st
 from dotenv import load_dotenv
+from sqlalchemy.exc import SQLAlchemyError
 
 log = logging.getLogger(__name__)
 
@@ -59,14 +61,12 @@ def get_db_connection():
         st.error("The database is not configured on this computer. " + settings_help(missing))
         return None
     try:
-        return mysql.connector.connect(
-            host=os.getenv("DB_HOST"),
-            user=os.getenv("DB_USER"),
-            password=os.getenv("DB_PASS"),
-            database=os.getenv("DB_NAME"),
-            port=int(os.getenv("DB_PORT", 3306))
-        )
-    except mysql.connector.Error as e:
+        # Borrowed from the app's one connection pool (database/engine.py), which also serves ingest and receipts.
+        # It is the driver's own connection, so cursors, commit and errors work as before; close() returns it to the
+        # pool, which rolls back anything left uncommitted and checks it is still alive before lending it again.
+        from database.engine import get_engine   # imported here: engine.py reads the settings loaded above
+        return get_engine().raw_connection()
+    except (SQLAlchemyError, mysql.connector.Error) as e:
         log.error("Database connection failed: %s", e)
         st.error("📡 Could not reach the database. Please try again shortly.")
         return None
@@ -187,7 +187,18 @@ def init_db():
         )
     """)
 
-        # 7. Receipts Table (reserved for itemised receipts; not used by the app yet)
+        # 7. Failed sign-ins, for the lockout (security.py). Shared by every app instance and kept across restarts.
+        #    key_hash is SHA-256 of the lower-cased username, so names typed by mistake are not stored readable.
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS login_attempts (
+            attempt_id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            key_hash CHAR(64) NOT NULL,
+            attempted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            KEY ix_key_time (key_hash, attempted_at)
+        )
+    """)
+
+        # 8. Receipts Table (reserved for itemised receipts; not used by the app yet)
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS receipts (
             receipt_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -475,3 +486,34 @@ def record_consent(user_id, purpose, version, granted):
         return False, "Could not save your choice. Nothing was changed."
     finally:
         conn.close()
+
+# --- SIGN-IN LOCKOUT ---
+# Times come from the database clock, so every app instance agrees. If the database is unreachable, sign-in
+# fails anyway, so these quietly do nothing then.
+
+def _attempt_key(username):
+    return hashlib.sha256((username or "").strip().lower().encode("utf-8")).hexdigest()
+
+def failed_logins(username, window_s):
+    """Failed sign-ins for this username in the last window_s seconds."""
+    row = _fetch("SELECT COUNT(*) AS n FROM login_attempts WHERE key_hash = %s "
+                 "AND attempted_at > NOW() - INTERVAL %s SECOND", (_attempt_key(username), int(window_s)), one=True)
+    return int(row["n"]) if row else 0
+
+def _attempts_write(sql, params):
+    conn = get_db_connection()
+    if conn is None: return
+    try:
+        conn.cursor().execute(sql, params); conn.commit()
+    except mysql.connector.Error as e:
+        log.error("Updating sign-in attempts failed: %s", e)
+    finally:
+        conn.close()
+
+def add_failed_login(username):
+    _attempts_write("INSERT INTO login_attempts (key_hash) VALUES (%s)", (_attempt_key(username),))
+    # keep the table small: nothing older than a day is ever needed
+    _attempts_write("DELETE FROM login_attempts WHERE attempted_at < NOW() - INTERVAL 1 DAY LIMIT 1000", ())
+
+def clear_failed_logins(username):
+    _attempts_write("DELETE FROM login_attempts WHERE key_hash = %s", (_attempt_key(username),))
