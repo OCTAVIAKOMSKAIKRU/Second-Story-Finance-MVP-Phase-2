@@ -1,0 +1,13 @@
+# Second Story Finance warehouse (Dataform core 3). Builds ONLY on Finance's own events (finance_raw.events).
+# defaultProject is a placeholder: the real project is set in the Dataform release configuration, not in this public repo.
+# It must be a Finance project with no synthetic data in it (warehouse standard S1).
+defaultProject: your-gcp-project
+defaultLocation: africa-south1
+defaultDataset: finance_core
+defaultAssertionDataset: finance_assertions
+dataformCoreVersion: 3.3.0
+vars:
+  local_tz: "Africa/Johannesburg"
+  lookback_days: "3"           # each incremental run re-reads the last N days, so late events land
+  session_gap_minutes: "30"    # a new session after this long without an event
+  history_start: "2026-12-01"  # the first full build reads from here, never an unbounded scan

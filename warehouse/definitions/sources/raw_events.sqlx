@@ -1,0 +1,21 @@
+config {
+  type: "declaration",
+  schema: "finance_raw",
+  name: "events",
+  description: "Finance product events as they land. Written ONLY by the Pub/Sub BigQuery subscription (use_table_schema + write_metadata). Partitioned by publish_time (day), requirePartitionFilter, 400-day partition expiry. Created by setup/02_raw_events.sql. Counts and fixed words only: the Finance ledger never comes here.",
+  columns: {
+    subscription_name: "Pub/Sub metadata: the subscription that wrote the row",
+    message_id: "Pub/Sub metadata: unique per published message",
+    publish_time: "Pub/Sub metadata: when Pub/Sub received the message, UTC. The partition column, and the trusted clock",
+    attributes: "Pub/Sub metadata: message attributes (the app sends none)",
+    event_id: "UUID set by the app; the de-duplication key",
+    event_name: "one of EVENTS in includes/finance.js.taxonomy in includes/finance.js",
+    event_ts: "when it happened, app server clock, UTC",
+    product: "always 'finance'",
+    anonymous_id: "random id per signed-in browser session; replaced at logout",
+    user_key: "HMAC-SHA256 of the app user id with a pepper the app holds; never the username",
+    session_hint: "unused (NULL); sessions are rebuilt from a 30-minute gap",
+    consent_version: "the consent text version the user accepted",
+    properties: "JSON; only the keys in EVENTS in includes/finance.js are allowed"
+  }
+}

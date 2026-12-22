@@ -13,7 +13,8 @@ def test_event_has_the_raw_events_columns_and_only_allowed_properties():
     assert set(e) == {"event_id", "event_name", "event_ts", "product", "anonymous_id", "user_key",
                       "session_hint", "consent_version", "properties"}
     assert e["product"] == "finance" and e["event_ts"] == "2026-12-01T08:00:00.000000Z"
-    assert json.loads(e["properties"]) == {"lines_saved": 31, "duplicates_skipped": 0, "months": 1}
+    assert e["properties"] == {"duplicates_skipped": 0, "lines_saved": 31, "months": 1}
+    assert json.loads(json.dumps(e))["properties"]["lines_saved"] == 31   # serialises as a JSON object
 
 def test_user_key_is_stable_pseudonymous_and_depends_on_the_pepper():
     k = a.user_key(42, PEPPER)

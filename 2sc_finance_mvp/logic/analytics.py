@@ -1,4 +1,4 @@
-"""Product events for the Second Story warehouse (raw_events.events, see the private second-story-warehouse repo).
+"""Product events for the Finance warehouse: finance_raw.events, built by ../warehouse/ (see warehouse/README.md).
 
 What leaves the app is deliberately small:
 - the event name, from EVENTS below; any other name is refused;
@@ -24,7 +24,8 @@ log = logging.getLogger(__name__)
 PRODUCT = "finance"
 
 # event name -> {property: allowed values}. int means a non-negative whole number; a tuple lists the allowed words.
-# The names must match includes/constants.js EVENT_TAXONOMY in second-story-warehouse, or assert_stg_events fails.
+# Names and keys must match warehouse/includes/finance.js (tests/test_warehouse_events.py checks it),
+# or assert_finance_events fails.
 EVENTS = {
     "account_created": {},
     "statement_saved": {"lines_saved": int, "duplicates_skipped": int, "months": int},
@@ -65,7 +66,7 @@ def build_event(name, user_id, anonymous_id, pepper, consent_version, now=None, 
         "user_key": user_key(user_id, pepper) if user_id is not None else None,
         "session_hint": None,
         "consent_version": consent_version,
-        "properties": json.dumps(props, sort_keys=True),
+        "properties": dict(sorted(props.items())),   # a JSON object in the message, for a JSON column
     }
 
 def _config():
@@ -76,7 +77,7 @@ def _config():
 _publisher = None
 
 def _publish(topic, event):
-    """Fire and forget to Pub/Sub; the warehouse's BigQuery subscription writes the row. received_at is set there."""
+    """Fire and forget to Pub/Sub. The BigQuery subscription writes the row; Pub/Sub's publish_time is the trusted clock."""
     global _publisher
     from google.cloud import pubsub_v1   # imported only when analytics is switched on; not needed otherwise
     if _publisher is None:
