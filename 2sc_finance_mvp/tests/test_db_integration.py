@@ -97,3 +97,44 @@ def test_deleting_a_statement_removes_only_its_lines(users):
     doc = db.get_document_by_hash(a, "hash-aug2")
     assert db.delete_document_bundle(doc["doc_id"], a)[0]
     assert sorted(t["description"] for t in db.get_user_transactions(a)) == ["RENT", "SPAR"]
+
+# --- Phase 3a: personal rules are stored per user and relabel only that user's lines --------------------
+def test_rules_are_validated(users):
+    a, _ = users
+    assert db.remember_rule(a, "abc", "Monthly Income")[0] is False                 # too short
+    assert db.remember_rule(a, "ACME PAYROLL", "Not A Category")[0] is False
+    assert db.get_user_rules(a) == {}
+
+def test_remember_relabels_only_this_users_matching_lines(users):
+    a, b = users
+    rows = _rows(("2026-09-25", "ACME PAY 0925", 30000, 60000), ("2026-09-26", "ACME PAY REFUND 1", -100, 59900))
+    rows["category"] = ["Other Credits", "General Spending"]
+    save_statement(a, "sep.pdf", "Sep", "hash-sep-a", rows)
+    save_statement(b, "sep.pdf", "Sep", "hash-sep-b", rows)
+    assert db.preview_rule(a, "acme pay", "Monthly Income") == 1
+    ok, _, n = db.remember_rule(a, "  acme   pay ", "Monthly Income")
+    assert ok and n == 1                                                            # the debit is not income
+    cats = {t["description"]: t["category"] for t in db.get_user_transactions(a)}
+    assert cats["ACME PAY 0925"] == "Monthly Income" and cats["ACME PAY REFUND 1"] == "General Spending"
+    assert {t["category"] for t in db.get_user_transactions(b) if t["description"].startswith("ACME")} == {"Other Credits", "General Spending"}
+    assert db.get_user_rules(a) == {"Monthly Income": ["ACME PAY"]} and db.get_user_rules(b) == {}
+    assert db.preview_rule(a, "ACME PAY", "Monthly Income") == 0                    # nothing left to change
+
+def test_relearning_a_pattern_repoints_it_and_longer_rules_keep_their_lines(users):
+    a, _ = users
+    assert db.remember_rule(a, "ACME PAY 0925", "Other Credits")[2] == 1
+    ok, _, n = db.remember_rule(a, "ACME PAY", "Monthly Income")                    # the longer rule keeps its line
+    assert ok and n == 0
+    assert db.remember_rule(a, "ACME PAY", "Other Credits")[0]                       # re-pointed, not duplicated
+    assert db.get_user_rules(a) == {"Other Credits": ["ACME PAY", "ACME PAY 0925"]}
+
+def test_rules_cannot_be_forgotten_by_another_user(users):
+    a, b = users
+    rule = db.list_user_rules(a)[0]
+    assert db.delete_user_rule(b, rule["rule_id"]) == (False, "Rule not found.")
+    assert db.delete_user_rule(a, rule["rule_id"]) == (True, "Forgotten.")
+    assert len(db.list_user_rules(a)) == 1
+
+def test_like_wildcards_in_a_pattern_are_literal(users):
+    a, _ = users
+    assert db.preview_rule(a, "AC%E PAY", "Monthly Income") == 0 and db.preview_rule(a, "ACM_ PAY", "Monthly Income") == 0

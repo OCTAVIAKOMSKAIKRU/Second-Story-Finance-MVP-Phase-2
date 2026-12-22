@@ -1,6 +1,7 @@
 """One source of truth for categories. No personal identifiers live in this file.
-Your own recurring references (landlord, account numbers, employer) go in config/user_rules.json,
-which is git-ignored. See config/user_rules.example.json."""
+Each user's own recurring references (employer, landlord, card account) are personal rules, stored per user in the
+user_rules table and passed in as `rules`. config/user_rules.json (git-ignored) is only read when no rules are passed,
+for scripts and tests; the app never reads it, so one person's rules can never label another person's lines."""
 import json, os, re
 SET_ASIDE = {"Internal Transfer", "Credit Card Payment", "Payment Reversal", "Emergency Fund"}
 INCOME_CATS = {"Monthly Income", "Other Credits"}
@@ -53,22 +54,50 @@ HEALTH = ["CLICKS", "DISCHEM", "DIS-CHEM", "PHARMACY", "MEDICAL", "MEDIRITE", "H
           "OLD MUTUAL", "SANLAM", "LIBERTY", "OUTSURANCE", "KING PRICE", "MIWAY", "HOLLARD", "FUNERAL"]
 BANK_FEES = ["FEE", "CHARGES", "SMS NOTIFY", "NOTIFIC", "ADMIN CHARGE", "DEBIT INTEREST", "SERVICE CHARGE"]
 
-def categorize_transaction(description, amount):
+def rule_label(description, amount, pattern, category):
+    """The label a personal rule gives this line, or None when it does not apply.
+    Income rules only label money in; card rules label payments, and money back from the card is a transfer;
+    every other category only labels money out. A failed debit order coming back stays a reversal."""
+    d = str(description).upper(); credit = amount > 0
+    if credit and _has(d, REVERSAL_WORDS): return None
+    if not _has(d, [normalise_pattern(pattern)]): return None
+    if category in INCOME_CATS: return category if credit else None
+    if category == "Credit Card Payment": return "Internal Transfer" if credit else category
+    return None if credit else category
+
+def winning_rule(description, amount, rules):
+    """(pattern, label) of the personal rule that labels this line, or None. The longest pattern wins,
+    so a specific rule beats a general one; ties go to the alphabetically first pattern, so the result is stable."""
+    for word, cat in sorted(((w, c) for c, ws in rules.items() for w in ws), key=lambda x: (-len(x[0]), x[0])):
+        hit = rule_label(description, amount, word, cat)
+        if hit: return word, hit
+    return None
+
+def rule_can_apply(category, amount):
+    """Whether a rule for this category can ever label a line going this way (money in or out)."""
+    return category in ALL_CATEGORIES and (category == "Credit Card Payment" or (category in INCOME_CATS) == (amount > 0))
+
+def normalise_pattern(p):
+    return " ".join(str(p or "").upper().split())
+
+def suggest_pattern(description):
+    """The stable part of a description to remember: the leading words, stopping at the first word with a digit
+    (references and dates change every month). 'ACME CREDIT JHB 4471 CI' gives 'ACME CREDIT JHB'."""
+    out = []
+    for w in normalise_pattern(description).split():
+        if any(ch.isdigit() for ch in w): break
+        if len(" ".join(out + [w])) > 40: break
+        out.append(w)
+    return " ".join(out)
+
+def categorize_transaction(description, amount, rules=None):
+    """rules: {category: [patterns]} for the signed-in user. None reads config/user_rules.json (scripts and tests only)."""
     d = str(description).upper(); credit = amount > 0
     # A failed debit order coming back is a reversal whatever else the line says.
     if credit and _has(d, REVERSAL_WORDS): return REVERSAL
-    # Personal rules (config/user_rules.json) respect the direction of the money, as the Phase 2 rules did:
-    # income rules only label money in; card rules label payments, and money back from the card is a transfer;
-    # every other category only labels money out.
-    for cat, words in _user_rules().items():
-        if not _has(d, words):
-            continue
-        if cat in INCOME_CATS:
-            if credit: return cat
-        elif cat == "Credit Card Payment":
-            return "Internal Transfer" if credit else cat
-        elif not credit:
-            return cat
+    # Personal rules respect the direction of the money, as the Phase 2 rules did (see rule_label).
+    hit = winning_rule(d, amount, _user_rules() if rules is None else rules)
+    if hit: return hit[1]
     if not credit and _has(d, ["RENT"]): return "Rent & Accommodation"
     if not credit and "SARS" in d: return "Tax & Government"
     if _has(d, ["CREDIT CARD", "CARD PAYMENT", "DC INTERNAL"]):
