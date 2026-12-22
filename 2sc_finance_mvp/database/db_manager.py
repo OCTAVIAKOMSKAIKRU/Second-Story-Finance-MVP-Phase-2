@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import os
 import re
@@ -6,6 +7,7 @@ import bcrypt
 import mysql.connector
 import streamlit as st
 from dotenv import load_dotenv
+from sqlalchemy.exc import SQLAlchemyError
 
 log = logging.getLogger(__name__)
 
@@ -59,154 +61,55 @@ def get_db_connection():
         st.error("The database is not configured on this computer. " + settings_help(missing))
         return None
     try:
-        return mysql.connector.connect(
-            host=os.getenv("DB_HOST"),
-            user=os.getenv("DB_USER"),
-            password=os.getenv("DB_PASS"),
-            database=os.getenv("DB_NAME"),
-            port=int(os.getenv("DB_PORT", 3306))
-        )
-    except mysql.connector.Error as e:
+        # Borrowed from the app's one connection pool (database/engine.py), which also serves ingest and receipts.
+        # It is the driver's own connection, so cursors, commit and errors work as before; close() returns it to the
+        # pool, which rolls back anything left uncommitted and checks it is still alive before lending it again.
+        from database.engine import get_engine   # imported here: engine.py reads the settings loaded above
+        return get_engine().raw_connection()
+    except (SQLAlchemyError, mysql.connector.Error) as e:
         log.error("Database connection failed: %s", e)
         st.error("📡 Could not reach the database. Please try again shortly.")
         return None
 
-def _ignore(cursor, sql, *errnos):
-    """Run an idempotent schema change, ignoring the 'already exists' error codes given."""
-    try:
-        cursor.execute(sql)
-    except mysql.connector.Error as err:
-        if err.errno not in errnos:
-            raise
+# The schema is owned by Alembic (alembic.ini, migrations/). The app never changes it; it only checks the version.
+# Must equal the newest migration's revision (tests/test_migrations.py checks it).
+SCHEMA_REVISION = "0001_baseline"
+UPGRADE_HELP = "From the 2sc_finance_mvp folder run: alembic upgrade head (back up the database first)."
 
-# 2. Database Initialization
-def init_db():
-    """Creates tables and applies additive migrations. Returns True when the schema is ready."""
+def schema_revision():
+    """The revision Alembic recorded in this database, or None if it has none. Raises if the database is unreachable."""
     conn = get_db_connection()
     if conn is None:
-        return False
+        raise ConnectionError("database unreachable")
     try:
         cursor = conn.cursor()
-
-        # 1. Users Table
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            user_id INT AUTO_INCREMENT PRIMARY KEY,
-            username VARCHAR(50) UNIQUE NOT NULL,
-            password_hash VARCHAR(255) NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-
-        # 2. Sessions Table (reserved for server-side sessions; not used by the app yet)
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS user_sessions (
-            session_id VARCHAR(64) PRIMARY KEY,
-            user_id INT NOT NULL,
-            ip_address VARCHAR(45),
-            user_agent TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            expires_at TIMESTAMP NOT NULL,
-            is_active BOOLEAN DEFAULT TRUE,
-            FOREIGN KEY (user_id) REFERENCES users(user_id)
-        )
-    """)
-
-        # 3. Documents Table (The Vault)
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS documents (
-            doc_id INT AUTO_INCREMENT PRIMARY KEY,
-            user_id INT NOT NULL,
-            file_name VARCHAR(255),
-            display_name VARCHAR(255),
-            file_hash VARCHAR(64),
-            upload_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            file_type ENUM('statement', 'receipt') DEFAULT 'statement',
-            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
-        )
-    """)
-        # Additive migration for databases created before file_hash existed (1060 = column exists)
-        _ignore(cursor, "ALTER TABLE documents ADD COLUMN file_hash VARCHAR(64) AFTER display_name", 1060)
-
-        # 4. Transactions (the ledger). tx_hash stops the same line being stored twice per user;
-        #    receipt_doc_id records which receipt document matched the payment.
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS transactions (
-            id INT AUTO_INCREMENT PRIMARY KEY,
-            user_id INT NOT NULL,
-            doc_id INT,
-            date DATE NOT NULL,
-            description TEXT,
-            amount DECIMAL(10,2),
-            balance DECIMAL(10,2),
-            category VARCHAR(50) DEFAULT 'Uncategorized',
-            receipt_matched BOOLEAN DEFAULT FALSE,
-            tx_hash VARCHAR(64) NULL,
-            receipt_doc_id INT NULL,
-            UNIQUE KEY uq_user_tx (user_id, tx_hash),
-            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
-            FOREIGN KEY (doc_id) REFERENCES documents(doc_id) ON DELETE CASCADE
-        )
-    """)
-        # Additive migrations for Phase 2 databases (1060 = column exists, 1061 = index exists)
-        _ignore(cursor, "ALTER TABLE transactions ADD COLUMN tx_hash VARCHAR(64) NULL", 1060)
-        _ignore(cursor, "ALTER TABLE transactions ADD COLUMN receipt_doc_id INT NULL", 1060)
         try:
-            _ignore(cursor, "ALTER TABLE transactions ADD UNIQUE KEY uq_user_tx (user_id, tx_hash)", 1061)
+            cursor.execute("SELECT version_num FROM alembic_version")
         except mysql.connector.Error as err:
-            if err.errno != 1062:  # existing duplicate hashes: keep running, the migration script reports them
-                raise
-            log.warning("uq_user_tx not created: duplicate tx_hash values exist. Run migrate_phase2b.py.")
-
-        # 5. Personal rules, one set per user: lines whose description contains `pattern` get `category`
-        #    (direction rules in logic/categorize.rule_label). One category per pattern per user.
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS user_rules (
-            rule_id INT AUTO_INCREMENT PRIMARY KEY,
-            user_id INT NOT NULL,
-            pattern VARCHAR(100) NOT NULL,
-            category VARCHAR(50) NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE KEY uq_user_pattern (user_id, pattern),
-            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
-        )
-    """)
-
-        # 6. Consent decisions, append-only: one row per answer, the latest row per user and purpose wins. The version
-        #    is the consent text the user saw (logic/analytics.CONSENT_VERSION); a new version asks again.
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS consent_log (
-            consent_id INT AUTO_INCREMENT PRIMARY KEY,
-            user_id INT NOT NULL,
-            purpose VARCHAR(30) NOT NULL,
-            version VARCHAR(30) NOT NULL,
-            granted BOOLEAN NOT NULL,
-            decided_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            KEY ix_user_purpose (user_id, purpose, consent_id),
-            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
-        )
-    """)
-
-        # 7. Receipts Table (reserved for itemised receipts; not used by the app yet)
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS receipts (
-            receipt_id INT AUTO_INCREMENT PRIMARY KEY,
-            user_id INT NOT NULL,
-            merchant_name VARCHAR(100),
-            total_amount DECIMAL(10,2),
-            items_json JSON,
-            image_path TEXT,
-            FOREIGN KEY (user_id) REFERENCES users(user_id)
-        )
-    """)
-        conn.commit()
-        return True
-    except mysql.connector.Error as e:
-        log.error("Schema initialisation failed: %s", e)
-        st.error("The database schema could not be prepared. Check the server log.")
-        return False
+            if err.errno == 1146:  # no alembic_version table: never migrated
+                return None
+            raise
+        rows = cursor.fetchall()
+        return rows[0][0] if len(rows) == 1 else None
     finally:
         conn.close()
+
+# 2. Database check
+def init_db():
+    """Returns True when the database is at the schema this code expects. Changes nothing."""
+    try:
+        found = schema_revision()
+    except ConnectionError:
+        return False
+    except mysql.connector.Error as e:
+        log.error("Schema check failed: %s", e)
+        st.error("The database schema could not be checked. Check the server log.")
+        return False
+    if found != SCHEMA_REVISION:
+        log.error("Database schema is at %s, the app needs %s. %s", found, SCHEMA_REVISION, UPGRADE_HELP)
+        st.error("The database is not up to date for this version of the app. " + UPGRADE_HELP)
+        return False
+    return True
 
 def _fetch(query, params, one=False):
     conn = get_db_connection()
@@ -475,3 +378,34 @@ def record_consent(user_id, purpose, version, granted):
         return False, "Could not save your choice. Nothing was changed."
     finally:
         conn.close()
+
+# --- SIGN-IN LOCKOUT ---
+# Times come from the database clock, so every app instance agrees. If the database is unreachable, sign-in
+# fails anyway, so these quietly do nothing then.
+
+def _attempt_key(username):
+    return hashlib.sha256((username or "").strip().lower().encode("utf-8")).hexdigest()
+
+def failed_logins(username, window_s):
+    """Failed sign-ins for this username in the last window_s seconds."""
+    row = _fetch("SELECT COUNT(*) AS n FROM login_attempts WHERE key_hash = %s "
+                 "AND attempted_at > NOW() - INTERVAL %s SECOND", (_attempt_key(username), int(window_s)), one=True)
+    return int(row["n"]) if row else 0
+
+def _attempts_write(sql, params):
+    conn = get_db_connection()
+    if conn is None: return
+    try:
+        conn.cursor().execute(sql, params); conn.commit()
+    except mysql.connector.Error as e:
+        log.error("Updating sign-in attempts failed: %s", e)
+    finally:
+        conn.close()
+
+def add_failed_login(username):
+    _attempts_write("INSERT INTO login_attempts (key_hash) VALUES (%s)", (_attempt_key(username),))
+    # keep the table small: nothing older than a day is ever needed
+    _attempts_write("DELETE FROM login_attempts WHERE attempted_at < NOW() - INTERVAL 1 DAY LIMIT 1000", ())
+
+def clear_failed_logins(username):
+    _attempts_write("DELETE FROM login_attempts WHERE key_hash = %s", (_attempt_key(username),))

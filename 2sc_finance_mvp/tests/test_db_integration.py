@@ -17,8 +17,14 @@ from database.receipts import match_receipt
 def _rows(*items):
     return pd.DataFrame([dict(date=pd.Timestamp(d), description=x, amount=a, balance=b, category="General Spending") for d, x, a, b in items])
 
+def _upgrade():
+    from alembic import command
+    from alembic.config import Config
+    command.upgrade(Config(os.path.join(os.path.dirname(os.path.dirname(__file__)), "alembic.ini")), "head")
+
 @pytest.fixture(scope="module")
 def users():
+    _upgrade()
     assert db.init_db()
     conn = db.get_db_connection(); c = conn.cursor()
     for t in ("transactions", "documents", "user_sessions", "receipts", "users"):
@@ -29,6 +35,29 @@ def users():
 
 def test_init_db_is_idempotent(users):
     assert db.init_db() and db.init_db()
+
+def _sql(q, *p):
+    conn = db.get_db_connection(); c = conn.cursor(); c.execute(q, p)
+    rows = c.fetchall() if c.with_rows else None
+    conn.commit(); conn.close(); return rows
+
+def test_app_refuses_a_database_at_another_revision(users):
+    _sql("UPDATE alembic_version SET version_num = 'someone_else'")
+    try:
+        assert db.init_db() is False
+    finally:
+        _sql("UPDATE alembic_version SET version_num = %s", db.SCHEMA_REVISION)
+    assert db.init_db()
+
+def test_baseline_adopts_an_existing_database_without_touching_it(users):
+    a, _ = users
+    tables = lambda: {t: _sql(f"SHOW CREATE TABLE {t}")[0][1] for (t,) in _sql("SHOW TABLES") if t != "alembic_version"}
+    before, users_before = tables(), _sql("SELECT COUNT(*) FROM users")
+    _sql("DROP TABLE alembic_version")       # Alembic's own bookkeeping table: as on a database made by the old init_db
+    assert db.init_db() is False
+    _upgrade(); _upgrade()                    # adopts it, and a second run is a no-op
+    assert tables() == before and _sql("SELECT COUNT(*) FROM users") == users_before
+    assert db.init_db()
 
 def test_credentials_are_validated(users):
     assert db.register_user("x" * 60, "long-enough-pw")[0] is False
@@ -150,3 +179,42 @@ def test_consent_is_append_only_and_the_latest_answer_wins(users):
     c.execute("SELECT COUNT(*) FROM consent_log WHERE user_id = %s", (a,)); assert c.fetchone()[0] == 2   # history kept
     conn.close()
     assert db.record_consent(a, "", "v1", True)[0] is False and db.record_consent(a, "analytics", "v" * 31, True)[0] is False
+
+def _threads(c):
+    c.execute("SHOW STATUS LIKE 'Threads_connected'"); return int(c.fetchone()[1])
+
+def test_connections_come_from_one_pool_and_are_reused(users):
+    a, _ = users
+    probe = db.get_db_connection(); c = probe.cursor(); before = _threads(c)
+    for _ in range(40):                       # each call borrows and returns a pooled connection
+        db.get_user_documents(a); db.list_user_rules(a)
+    assert _threads(c) <= before + 1          # not 80 new connections: at most one more pooled one
+    probe.close()
+
+def test_a_returned_connection_drops_uncommitted_work(users):
+    a, _ = users
+    conn = db.get_db_connection(); c = conn.cursor()
+    c.execute("INSERT INTO user_rules (user_id, pattern, category) VALUES (%s, 'POOL ROLLBACK', 'Groceries')", (a,))
+    conn.close()                              # never committed
+    assert not any(r["pattern"] == "POOL ROLLBACK" for r in db.list_user_rules(a))
+
+def test_lockout_lives_in_the_database(users):
+    from security import is_locked, record_failure, reset_attempts, MAX_ATTEMPTS
+    db.clear_failed_logins("lock_t"); db.clear_failed_logins("other_t")
+    for _ in range(MAX_ATTEMPTS - 1): record_failure("lock_t")
+    assert not is_locked("lock_t")
+    record_failure("Lock_T ")                 # same username, other case and spacing
+    assert is_locked("lock_t") and is_locked("LOCK_T") and not is_locked("other_t")
+    conn = db.get_db_connection(); c = conn.cursor()
+    c.execute("SELECT COUNT(*) FROM login_attempts WHERE key_hash LIKE %s", ("%lock%",)); assert c.fetchone()[0] == 0  # hashed, not readable
+    conn.close()
+    reset_attempts("lock_t"); assert not is_locked("lock_t")
+
+def test_old_failures_do_not_lock(users):
+    from security import is_locked, MAX_ATTEMPTS
+    db.clear_failed_logins("old_t")
+    conn = db.get_db_connection(); c = conn.cursor()
+    c.executemany("INSERT INTO login_attempts (key_hash, attempted_at) VALUES (%s, NOW() - INTERVAL 10 MINUTE)",
+                  [(db._attempt_key("old_t"),)] * MAX_ATTEMPTS)
+    conn.commit(); conn.close()
+    assert not is_locked("old_t")             # outside the five-minute window

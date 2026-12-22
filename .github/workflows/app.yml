@@ -1,0 +1,61 @@
+name: app
+# Tests the Finance app against a throwaway database, then builds the image and checks its leak ledger.
+# Uses no GCP credentials, pushes no image and touches no real data. The database password below belongs to a
+# disposable CI container that exists only for this run.
+on:
+  push:
+    paths: ["2sc_finance_mvp/**", "requirements.txt", "Dockerfile", ".dockerignore", "deploy/**", ".github/workflows/app.yml"]
+  pull_request:
+    paths: ["2sc_finance_mvp/**", "requirements.txt", "Dockerfile", ".dockerignore", "deploy/**", ".github/workflows/app.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      db:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: ci-throwaway-root
+          MARIADB_DATABASE: ss_test
+          MARIADB_USER: ss_test
+          MARIADB_PASSWORD: ci-throwaway
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      SS_TEST_DB: "1"
+      DB_HOST: 127.0.0.1
+      DB_PORT: "3306"
+      DB_USER: ss_test
+      DB_PASS: ci-throwaway
+      DB_NAME: ss_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Migrations apply to an empty database
+        working-directory: 2sc_finance_mvp
+        run: alembic upgrade head && alembic current | grep -q "(head)"
+      - name: Tests
+        working-directory: 2sc_finance_mvp
+        run: python -m pytest -q tests
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build (not pushed)
+        run: docker build -t ss-finance:ci .
+      - name: Leak ledger
+        run: deploy/check_image.sh ss-finance:ci
+      - name: Starts and reports healthy without settings
+        run: |
+          docker run -d --name app ss-finance:ci
+          for i in $(seq 1 30); do s=$(docker inspect app --format '{{.State.Health.Status}}'); [ "$s" = healthy ] && break; sleep 3; done
+          docker inspect app --format '{{.State.Health.Status}}' | grep -qx healthy

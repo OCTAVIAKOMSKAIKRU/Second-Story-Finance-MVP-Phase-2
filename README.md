@@ -56,11 +56,21 @@ DB_PASS=yourpassword
 DB_NAME=second_story
 DB_PORT=3306
 
+# 4. Create or update the database schema (back up an existing database first)
+cd 2sc_finance_mvp
+alembic upgrade head --sql   # optional: print the SQL it would run, changing nothing
+alembic upgrade head
+
+# 5. Run
+streamlit run main.py
 ```
+
+After pulling a change that adds a migration, run `alembic upgrade head` again. The app checks the schema version at
+start and stops with that instruction if the database is behind; it never changes the schema itself.
 
 ## 🏗️ Database Schema Overview
 
-The system automatically initializes the following relational structure:
+Alembic (`2sc_finance_mvp/migrations/`) creates and updates the schema. The main tables:
 
 * **`users`**: Secure credentials and timestamps.
 * **`documents`**: Metadata for PDFs/Receipts, including file hashes for duplicate prevention.
