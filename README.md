@@ -22,6 +22,7 @@ Every user sees only their own data. Passwords are bcrypt hashes; five failed si
 | Path | What |
 |---|---|
 | `2sc_finance_mvp/main.py` | the Streamlit app |
+| `2sc_finance_mvp/serve.py` | the image's entry point: runs `main.py` and compresses Streamlit's static files |
 | `2sc_finance_mvp/logic/` | statement parsing, checks, categorisation, analytics events |
 | `2sc_finance_mvp/database/` | MySQL access (one connection pool), statement saving, receipt matching |
 | `2sc_finance_mvp/ui/` | theme, components, and the web assets they load |
@@ -40,7 +41,7 @@ git clone https://github.com/OCTAVIAKOMSKAIKRU/Second-Story-Finance-MVP-Phase-2.
 cd Second-Story-Finance-MVP-Phase-2
 python -m venv .venv
 source .venv/bin/activate          # Windows Git Bash: source .venv/Scripts/activate
-pip install -r requirements.txt
+pip install -r requirements.lock   # the exact versions CI and the image use; requirements.txt lists the ranges
 ```
 
 Create `.env` in the repository root (it is git-ignored; never commit it):
@@ -65,6 +66,13 @@ streamlit run main.py
 After pulling a change that adds a migration, run `alembic upgrade head` again. The app checks the schema version at
 start and stops with that instruction if the database is behind; it never changes the schema itself. Reading receipt
 photos also needs the Tesseract program; without it the app asks for the amount by hand.
+
+## Data on a phone
+
+Measured on a phone profile with an empty cache: the first visit downloads about 1.2 MB (it was 3.2 MB before
+`serve.py` compressed Streamlit's files), and a repeat visit about 1 KB plus the live connection, because those files
+are cached for a year. The app still needs a connection for every action; offline use with queued changes is the
+planned web app and API (option B), not built yet.
 
 ## Tests
 

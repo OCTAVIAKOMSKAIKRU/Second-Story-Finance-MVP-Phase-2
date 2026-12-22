@@ -1,7 +1,7 @@
 # Allow-list: nothing goes into the image unless it is named below. Keeps .env files, statements, exports,
 # personal rule files, git history and local tool folders out, including ones added later.
 *
-!requirements.txt
+!requirements.lock
 !2sc_finance_mvp/
 
 # ...and from the app folder, never these:

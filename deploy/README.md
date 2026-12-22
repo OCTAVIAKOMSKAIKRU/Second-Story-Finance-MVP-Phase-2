@@ -78,7 +78,7 @@ gcloud builds submit --tag "$REGION-docker.pkg.dev/$PROJECT/finance/app:$(git re
   --project="$PROJECT" --region="$REGION" .
 ```
 
-`.dockerignore` sends only `requirements.txt` and the app folder; `.env` files, `data/` and tests never leave your
+`.dockerignore` sends only `requirements.lock` and the app folder; `.env` files, `data/` and tests never leave your
 machine. Check the result: `deploy/check_image.sh <that image>` after `docker pull`.
 
 ## 5. Bring the database schema up to date (back up first)
