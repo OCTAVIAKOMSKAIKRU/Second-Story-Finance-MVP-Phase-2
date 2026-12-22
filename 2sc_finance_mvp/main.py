@@ -4,10 +4,12 @@ import streamlit as st
 from logic.parsers import parse_absa_robust, parse_receipt_ocr
 from logic.validation import prepare_statement, apply_review, with_categories, candidate_matches, income_candidate
 from logic.categorize import suggest_pattern, rule_can_apply, rule_label
-from logic.analytics import emit, new_anonymous_id
+from logic.analytics import (emit, new_anonymous_id, PURPOSE, CONSENT_VERSION, CONSENT_TEXT, consent_given,
+                             needs_consent_prompt, analytics_configured)
 from database.db_manager import (init_db, login_user, register_user, get_user_transactions, get_user_documents,
                                  get_document_by_hash, delete_document_bundle, rename_document, update_mysql_records,
-                                 get_user_rules, list_user_rules, preview_rule, remember_rule, delete_user_rule)
+                                 get_user_rules, list_user_rules, preview_rule, remember_rule, delete_user_rule,
+                                 get_consent, record_consent)
 from database.ingest import save_statement
 from database.receipts import match_receipt
 from security import is_locked, record_failure, reset_attempts
@@ -18,7 +20,7 @@ st.set_page_config(page_title="Second Story Finance", layout="wide")
 apply_theme()
 UPLOAD, CHECK, REFLECT, RECONCILE, VAULT = TABS = ["1 · Upload", "2 · Check", "3 · Reflect", "4 · Reconcile", "5 · Vault"]
 DEFAULTS = dict(user_id=None, username=None, pending=None, flash=None, goto=None, db_ready=False, up_nonce=0, rc_nonce=0, err=None, epoch=0, teach=None, asked=(),
-                anon_id=new_anonymous_id(), analytics_consent=False)  # no consent prompt yet: analytics stays off
+                anon_id=new_anonymous_id(), consent=None, consent_loaded=False, new_account=False)
 for k, v in DEFAULTS.items():
     st.session_state.setdefault(k, v)
 if not st.session_state.db_ready:  # schema check once per session, not on every rerun
@@ -35,7 +37,27 @@ def done(msg, goto=None):
 
 def track(name, **props):
     """Product analytics (logic/analytics.py): counts only, sent only if configured and the user consented."""
-    emit(name, st.session_state.user_id, st.session_state.anon_id, st.session_state.analytics_consent, **props)
+    emit(name, st.session_state.user_id, st.session_state.anon_id, consent_given(st.session_state.consent), **props)
+
+def decide_consent(granted):
+    """Store the user's answer (append-only), apply it at once, and confirm in plain words."""
+    ok, msg = record_consent(st.session_state.user_id, PURPOSE, CONSENT_VERSION, granted)
+    if not ok: fail(msg)
+    st.session_state.consent = dict(version=CONSENT_VERSION, granted=granted)
+    if granted and st.session_state.new_account: track("account_created")  # sign-up happened before we could ask
+    st.session_state.new_account = False
+    done("Thank you. Usage counts are on; turn them off in Vault at any time." if granted
+         else "Understood. Nothing about your use is sent. You can change this in Vault.")
+
+def consent_prompt():
+    """Asked once per consent version, before any event is sent. Yes and No are equal, side by side; no pre-ticked box."""
+    t = CONSENT_TEXT
+    with st.container(border=True):
+        st.markdown(f"**{t['title']}**")
+        st.markdown(t["body"]); st.markdown(t["never"]); st.caption(t["choice"])
+        c1, c2 = st.columns(2)
+        if c1.button("Yes, share usage counts", use_container_width=True, key="consent_yes"): decide_consent(True)
+        if c2.button("No, thanks", use_container_width=True, key="consent_no"): decide_consent(False)
 
 def fail(msg):
     """A failed action: show the message on the next run and redraw the components, so their buttons are usable again."""
@@ -132,7 +154,7 @@ if not st.session_state.user_id:
         if make:
             ok, msg = register_user(nu, np_)
             if ok:  # sign the new user straight in: one less step
-                st.session_state.update(user_id=login_user(nu, np_), username=nu); track("account_created"); done("Account created. Start by uploading a statement.", UPLOAD)
+                st.session_state.update(user_id=login_user(nu, np_), username=nu); st.session_state.new_account = True; done("Account created. Start by uploading a statement.", UPLOAD)
             else: st.error(msg)
     st.stop()
 
@@ -141,12 +163,15 @@ sidebar_logo(); st.sidebar.markdown(f"**User:** {st.session_state.username}")
 if st.sidebar.button("Logout"):
     for k in list(st.session_state.keys()): del st.session_state[k]
     st.rerun()
+if not st.session_state.consent_loaded:  # once per session; decide_consent keeps it current afterwards
+    st.session_state.update(consent=get_consent(uid, PURPOSE), consent_loaded=True)
 rules = get_user_rules(uid)  # this user's personal rules only; never a shared file
 df = load_ledger(uid, rules)
 if st.session_state.goto: st.session_state["main_tab"] = st.session_state.goto; st.session_state.goto = None
 if st.session_state.flash: st.toast(st.session_state.flash, icon=":material/check_circle:"); st.session_state.flash = None
 brand_header('Every line, checked <em class="ss">before it counts.</em>', "Upload a statement, review what does not add up, and see what you really earn, spend and save.")
 if st.session_state.err: st.error(st.session_state.err, icon=":material/error:"); st.session_state.err = None
+if needs_consent_prompt(st.session_state.consent): consent_prompt()
 # keyed so the open tab survives reruns; the app also moves you to the next step after each main action
 t_up, t_check, t_ref, t_rec, t_vault = st.tabs(TABS, key="main_tab", on_change="rerun")
 pend = st.session_state.pending
@@ -304,3 +329,12 @@ with t_vault:
                     ok, msg = delete_user_rule(uid, r["rule_id"])
                     if ok: done(f"Forgot the rule for '{r['pattern']}'.")
                     else: b.error(msg)
+    if analytics_configured():
+        with st.expander("Usage counts"):
+            st.caption(CONSENT_TEXT["body"] + " " + CONSENT_TEXT["never"])
+            c = st.session_state.consent
+            on = consent_given(c)
+            st.markdown("Currently **on**." if on else "Currently **off**.")
+            if c and c.get("decided_at"): st.caption(f"Last changed {c['decided_at']:%d %b %Y}.")
+            if st.button("Turn off" if on else "Turn on", key="consent_toggle"): decide_consent(not on)
+            st.caption("Turning off stops sending from now on. Counts sent earlier stay under your code, never your username.")

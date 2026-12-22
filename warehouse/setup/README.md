@@ -18,7 +18,7 @@ Finance app (server) ──publish──> Pub/Sub topic finance-events ──Big
 | Decision | Why | Proposed |
 |---|---|---|
 | The project | Real Finance data must not share a project with synthetic data (standard S1), and Finance is the most sensitive brand | a new project for Finance only |
-| Consent wording and version | Nothing is sent without consent; the app has no prompt yet | to write |
+| Consent wording | Nothing is sent without consent | built: `CONSENT_TEXT` in `logic/analytics.py`, owner to approve |
 | Retention | Standard S6 | raw and events 400 days, sessions 760, marts kept |
 | Where the app runs in production | It needs an identity to publish with | unknown |
 
@@ -114,8 +114,8 @@ The test row stays (only the subscription writes `finance_raw`) and expires with
 `consent_version = 'setup-test'` marks it.
 
 Then give the app, from Secret Manager or the platform's settings and never a file in git:
-`SS_ANALYTICS_TOPIC=projects/$FINANCE_PROJECT/topics/finance-events`, `SS_ANALYTICS_PEPPER` (the secret from step 3)
-and `SS_ANALYTICS_CONSENT_VERSION`. Install `google-cloud-pubsub` where the app runs. Events flow only for users who
+`SS_ANALYTICS_TOPIC=projects/$FINANCE_PROJECT/topics/finance-events` and `SS_ANALYTICS_PEPPER` (the secret from step 3).
+The consent version lives in the code. Install `google-cloud-pubsub` where the app runs. Events flow only for users who
 consented.
 
 ## 9. Dataform

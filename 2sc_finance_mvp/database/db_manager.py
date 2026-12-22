@@ -172,7 +172,22 @@ def init_db():
         )
     """)
 
-        # 6. Receipts Table (reserved for itemised receipts; not used by the app yet)
+        # 6. Consent decisions, append-only: one row per answer, the latest row per user and purpose wins. The version
+        #    is the consent text the user saw (logic/analytics.CONSENT_VERSION); a new version asks again.
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS consent_log (
+            consent_id INT AUTO_INCREMENT PRIMARY KEY,
+            user_id INT NOT NULL,
+            purpose VARCHAR(30) NOT NULL,
+            version VARCHAR(30) NOT NULL,
+            granted BOOLEAN NOT NULL,
+            decided_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            KEY ix_user_purpose (user_id, purpose, consent_id),
+            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+        )
+    """)
+
+        # 7. Receipts Table (reserved for itemised receipts; not used by the app yet)
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS receipts (
             receipt_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -431,5 +446,32 @@ def delete_user_rule(user_id, rule_id):
         cursor.execute("DELETE FROM user_rules WHERE rule_id = %s AND user_id = %s", (rule_id, user_id))
         conn.commit()
         return (True, "Forgotten.") if cursor.rowcount == 1 else (False, "Rule not found.")
+    finally:
+        conn.close()
+
+# --- CONSENT ---
+
+def get_consent(user_id, purpose):
+    """This user's latest decision for a purpose, as {version, granted, decided_at}, or None if never asked."""
+    row = _fetch("SELECT version, granted, decided_at FROM consent_log WHERE user_id = %s AND purpose = %s "
+                 "ORDER BY consent_id DESC LIMIT 1", (user_id, purpose), one=True)
+    return dict(row, granted=bool(row["granted"])) if row else None
+
+def record_consent(user_id, purpose, version, granted):
+    """Appends one decision; earlier ones are kept as the record of what was agreed and when. Returns (ok, message)."""
+    if not (isinstance(purpose, str) and 0 < len(purpose) <= 30 and isinstance(version, str) and 0 < len(version) <= 30):
+        return False, "Invalid consent record."
+    conn = get_db_connection()
+    if conn is None: return False, "Database offline."
+    try:
+        cursor = conn.cursor()
+        cursor.execute("INSERT INTO consent_log (user_id, purpose, version, granted) VALUES (%s, %s, %s, %s)",
+                       (user_id, purpose, version, bool(granted)))
+        conn.commit()
+        return True, "Saved."
+    except mysql.connector.Error as e:
+        conn.rollback()
+        log.error("Saving a consent decision failed: %s", e)
+        return False, "Could not save your choice. Nothing was changed."
     finally:
         conn.close()
