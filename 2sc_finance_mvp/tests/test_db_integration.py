@@ -17,8 +17,14 @@ from database.receipts import match_receipt
 def _rows(*items):
     return pd.DataFrame([dict(date=pd.Timestamp(d), description=x, amount=a, balance=b, category="General Spending") for d, x, a, b in items])
 
+def _upgrade():
+    from alembic import command
+    from alembic.config import Config
+    command.upgrade(Config(os.path.join(os.path.dirname(os.path.dirname(__file__)), "alembic.ini")), "head")
+
 @pytest.fixture(scope="module")
 def users():
+    _upgrade()
     assert db.init_db()
     conn = db.get_db_connection(); c = conn.cursor()
     for t in ("transactions", "documents", "user_sessions", "receipts", "users"):
@@ -29,6 +35,29 @@ def users():
 
 def test_init_db_is_idempotent(users):
     assert db.init_db() and db.init_db()
+
+def _sql(q, *p):
+    conn = db.get_db_connection(); c = conn.cursor(); c.execute(q, p)
+    rows = c.fetchall() if c.with_rows else None
+    conn.commit(); conn.close(); return rows
+
+def test_app_refuses_a_database_at_another_revision(users):
+    _sql("UPDATE alembic_version SET version_num = 'someone_else'")
+    try:
+        assert db.init_db() is False
+    finally:
+        _sql("UPDATE alembic_version SET version_num = %s", db.SCHEMA_REVISION)
+    assert db.init_db()
+
+def test_baseline_adopts_an_existing_database_without_touching_it(users):
+    a, _ = users
+    tables = lambda: {t: _sql(f"SHOW CREATE TABLE {t}")[0][1] for (t,) in _sql("SHOW TABLES") if t != "alembic_version"}
+    before, users_before = tables(), _sql("SELECT COUNT(*) FROM users")
+    _sql("DROP TABLE alembic_version")       # Alembic's own bookkeeping table: as on a database made by the old init_db
+    assert db.init_db() is False
+    _upgrade(); _upgrade()                    # adopts it, and a second run is a no-op
+    assert tables() == before and _sql("SELECT COUNT(*) FROM users") == users_before
+    assert db.init_db()
 
 def test_credentials_are_validated(users):
     assert db.register_user("x" * 60, "long-enough-pw")[0] is False
@@ -169,8 +198,7 @@ def test_a_returned_connection_drops_uncommitted_work(users):
     conn.close()                              # never committed
     assert not any(r["pattern"] == "POOL ROLLBACK" for r in db.list_user_rules(a))
 
-def test_lockout_lives_in_the_database(users, monkeypatch):
-    monkeypatch.setitem(sys.modules, "database.db_manager", db)   # test_app_boot may have left a stub there
+def test_lockout_lives_in_the_database(users):
     from security import is_locked, record_failure, reset_attempts, MAX_ATTEMPTS
     db.clear_failed_logins("lock_t"); db.clear_failed_logins("other_t")
     for _ in range(MAX_ATTEMPTS - 1): record_failure("lock_t")
@@ -182,8 +210,7 @@ def test_lockout_lives_in_the_database(users, monkeypatch):
     conn.close()
     reset_attempts("lock_t"); assert not is_locked("lock_t")
 
-def test_old_failures_do_not_lock(users, monkeypatch):
-    monkeypatch.setitem(sys.modules, "database.db_manager", db)
+def test_old_failures_do_not_lock(users):
     from security import is_locked, MAX_ATTEMPTS
     db.clear_failed_logins("old_t")
     conn = db.get_db_connection(); c = conn.cursor()

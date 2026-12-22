@@ -3,6 +3,16 @@ import os, sys, types, datetime
 ROOT = os.path.dirname(os.path.dirname(__file__)); sys.path.insert(0, ROOT); os.chdir(ROOT)
 from streamlit.testing.v1 import AppTest
 
+import pytest
+
+@pytest.fixture(autouse=True)
+def _restore_modules():
+    """Stubs replace real modules only for the test that made them; later test files get the real ones back."""
+    saved = dict(sys.modules)
+    yield
+    for name in [n for n in sys.modules if n not in saved]: del sys.modules[name]
+    sys.modules.update(saved)
+
 def stub(name, **kw):
     m = types.ModuleType(name); m.__dict__.update(kw); sys.modules[name] = m
 

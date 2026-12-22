@@ -37,8 +37,8 @@ def main(username, apply):
     if missing_settings():
         sys.exit(settings_help(missing_settings()))
     rules, problems = _load(RULES_FILE)
-    if apply and not init_db():  # creates the user_rules table if this database has not got it yet (additive)
-        sys.exit("The database schema could not be prepared.")
+    if apply and not init_db():  # the schema must be current (alembic upgrade head) before rules are written
+        sys.exit("The database schema is not up to date. From 2sc_finance_mvp run: alembic upgrade head")
     conn = get_db_connection()
     if conn is None:
         sys.exit("Could not connect. Check DB_HOST, DB_USER, DB_PASS, DB_NAME, DB_PORT.")
