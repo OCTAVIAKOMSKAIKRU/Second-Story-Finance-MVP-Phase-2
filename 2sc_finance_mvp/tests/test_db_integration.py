@@ -218,3 +218,22 @@ def test_old_failures_do_not_lock(users):
                   [(db._attempt_key("old_t"),)] * MAX_ATTEMPTS)
     conn.commit(); conn.close()
     assert not is_locked("old_t")             # outside the five-minute window
+
+def test_sign_in_does_the_same_work_for_unknown_usernames(users, monkeypatch):
+    import bcrypt
+    checked = []
+    real = bcrypt.checkpw
+    monkeypatch.setattr(db.bcrypt, "checkpw", lambda pw, h: checked.append(h) or real(pw, h))
+    assert db.login_user("no_such_user_t", "some-password") is None
+    assert db.login_user("alice_t", "wrong-password") is None
+    assert len(checked) == 2 and checked[0].startswith(b"$2")  # a real bcrypt check ran for the unknown name too
+
+def test_registration_has_a_service_wide_ceiling(users):
+    n = _sql("SELECT COUNT(*) FROM users WHERE created_at > NOW() - INTERVAL %s SECOND", db.REGISTRATION_WINDOW_S)[0][0]
+    try:
+        for i in range(db.REGISTRATION_LIMIT - n):
+            assert db.register_user(f"ceiling_{i}_t", "ceiling-password")[0]
+        assert db.register_user("one_too_many_t", "ceiling-password") == (False, db.REGISTRATION_BUSY)
+    finally:  # age the test accounts, so they do not count against later tests
+        _sql("UPDATE users SET created_at = NOW() - INTERVAL 1 DAY")
+    assert db.register_user("after_window_t", "ceiling-password")[0]

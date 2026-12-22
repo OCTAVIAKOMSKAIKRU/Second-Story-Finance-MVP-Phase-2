@@ -187,6 +187,12 @@ def validate_credentials(username, password):
         return f"Password must be at most {MAX_PASSWORD_BYTES} bytes."
     return None
 
+# Registration ceiling for the whole service, counted by the database clock so every instance agrees. It slows
+# scripted mass sign-ups without keeping anything about who is signing up; limits per address belong at the edge
+# (Cloud Armor in front of Cloud Run), not here.
+REGISTRATION_LIMIT, REGISTRATION_WINDOW_S = 20, 600
+REGISTRATION_BUSY = "Too many new accounts right now. Please try again in a few minutes."
+
 def register_user(username, password):
     problem = validate_credentials(username, password)
     if problem:
@@ -194,10 +200,12 @@ def register_user(username, password):
 
     conn = get_db_connection()
     if not conn: return False, "Database offline."
-
-    hashed = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
     try:
         c = conn.cursor()
+        c.execute("SELECT COUNT(*) FROM users WHERE created_at > NOW() - INTERVAL %s SECOND", (REGISTRATION_WINDOW_S,))
+        if c.fetchone()[0] >= REGISTRATION_LIMIT:
+            return False, REGISTRATION_BUSY
+        hashed = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
         c.execute("INSERT INTO users (username, password_hash) VALUES (%s, %s)", (username, hashed))
         conn.commit()
         return True, "Success"
@@ -209,13 +217,22 @@ def register_user(username, password):
     finally:
         conn.close()
 
+_DUMMY_HASH = []
+
+def _dummy_hash():
+    """A bcrypt hash at the default cost, made once, checked when a username does not exist."""
+    if not _DUMMY_HASH:
+        _DUMMY_HASH.append(bcrypt.hashpw(b"no-such-user", bcrypt.gensalt()))
+    return _DUMMY_HASH[0]
+
 def login_user(username, password):
     if not username or not password or len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
         return None
     row = _fetch("SELECT user_id, password_hash FROM users WHERE username = %s", (username,), one=True)
-    if row and bcrypt.checkpw(password.encode('utf-8'), row["password_hash"].encode('utf-8')):
-        return row["user_id"]
-    return None
+    # The same bcrypt work happens whether or not the username exists, so the response time does not reveal it.
+    stored = row["password_hash"].encode("utf-8") if row else _dummy_hash()
+    good = bcrypt.checkpw(password.encode("utf-8"), stored)
+    return row["user_id"] if row and good else None
 
 def get_user_transactions(user_id):
     """Fetches all transactions for the user to populate the UI automatically."""
