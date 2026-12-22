@@ -22,7 +22,6 @@ image (`deploy/check_image.sh` fails the build if one is), a file in git, a log 
 | `SS_ANALYTICS_PEPPER` | `logic/analytics.py` | **yes** | Secret Manager, only when analytics is switched on (see `warehouse/setup/README.md`) |
 | `SS_ANALYTICS_TOPIC` | `logic/analytics.py` | no | service environment, only when analytics is on |
 | `PORT` | `Dockerfile` | no | set by Cloud Run |
-| `FILE_ENCRYPTION_KEY` | `security.py` helpers | yes | **not needed**: nothing in the app calls them today |
 | `SS_TEST_DB`, `SS_USER_RULES` | tests, `import_user_rules.py` | no | never set in production |
 
 Count check: 2 secrets with analytics off (`DB_PASS` only, plus the pepper when on). Secret Manager should hold

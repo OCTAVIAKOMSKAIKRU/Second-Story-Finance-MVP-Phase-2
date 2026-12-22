@@ -9,6 +9,5 @@
 2sc_finance_mvp/data/
 2sc_finance_mvp/config/user_rules.json
 2sc_finance_mvp/tests/
-2sc_finance_mvp/logic/bank_identifier/
 2sc_finance_mvp/**/__pycache__/
 2sc_finance_mvp/**/.pytest_cache/

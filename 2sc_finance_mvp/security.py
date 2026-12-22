@@ -1,18 +1,4 @@
-import os
-from cryptography.fernet import Fernet
-
-def generate_key():
-    return Fernet.generate_key().decode()
-
-def _cipher():
-    key = os.getenv("FILE_ENCRYPTION_KEY")
-    if not key:  # fail closed: a random key per start would make stored files unreadable after a restart
-        raise RuntimeError("FILE_ENCRYPTION_KEY is not set. Create one with: python -c \"from security import generate_key; print(generate_key())\"")
-    return Fernet(key.encode())
-
-def encrypt_file(b): return _cipher().encrypt(b)
-def decrypt_file(b): return _cipher().decrypt(b)
-
+"""Sign-in protection."""
 # Sign-in lockout: 5 failures within 5 minutes locks that username for the rest of the window. Stored in the database
 # (login_attempts), so it survives restarts and holds across app instances. Usernames match case-insensitively there.
 MAX_ATTEMPTS, WINDOW_S = 5, 300
