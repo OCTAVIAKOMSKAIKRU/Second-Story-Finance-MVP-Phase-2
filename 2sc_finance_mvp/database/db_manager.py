@@ -132,21 +132,6 @@ def get_document_by_hash(user_id, file_hash):
     """Checks if this exact file content already exists for this user."""
     return _fetch("SELECT * FROM documents WHERE user_id = %s AND file_hash = %s LIMIT 1", (user_id, file_hash), one=True)
 
-def create_document_record(user_id, file_name, display_name, file_hash, file_type='statement'):
-    conn = get_db_connection()
-    if conn is None:
-        return None
-    try:
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT INTO documents (user_id, file_name, display_name, file_hash, file_type)
-            VALUES (%s, %s, %s, %s, %s)
-        """, (user_id, file_name, display_name[:MAX_DOC_NAME], file_hash, file_type))
-        conn.commit()
-        return cursor.lastrowid
-    finally:
-        conn.close()
-
 def delete_document_bundle(doc_id, user_id):
     """
     Removes one of the user's documents in a single transaction:

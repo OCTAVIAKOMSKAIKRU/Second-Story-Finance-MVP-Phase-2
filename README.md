@@ -1,94 +1,95 @@
-# 📊 Second Story Finance | MVP (Phase 2)
+# Second Story Finance
 
-A robust, secure financial intelligence platform designed to transform raw South African bank statements into actionable insights. This version elevates the MVP from simple parsing to a multi-user, database-backed ecosystem with duplicate protection and a persistent "Financial Archive."
+A personal-finance app for South African bank statements: upload an ABSA PDF statement, check every line against the
+running balance before it counts, then see what you really earn, spend and save. Part of Second Story: *building
+systems that empower creators, homeowners, and learners.*
 
-## 🚀 Core Capabilities
+**Status:** working prototype, run locally against MySQL. Not deployed: the Docker image and the GCP runbook exist, but
+no cloud service does. Product analytics are built and switched off until a topic and a pepper are configured.
 
-### 1. Secure Authentication & Multi-Tenancy
+## What it does
 
-* **Encrypted Access:** User registration and login powered by `bcrypt` password hashing.
-* **Session Management:** Persistent user sessions to ensure data privacy and isolated financial ledgers.
+1. **Upload**: reads an ABSA PDF statement (and a receipt photo, to match a payment).
+2. **Check**: flags lines whose balance does not follow from the previous line, and lines that need a decision.
+3. **Reflect**: income, real spending, net saved and savings rate. Only lines labelled Monthly Income count as income.
+4. **Reconcile**: relabel lines; the app offers to remember the label as a personal rule for future statements.
+5. **Vault**: saved statements and receipts, personal rules, and the usage-counts consent switch.
 
-### 2. Advanced Sync Ledger (The Engine)
+Every user sees only their own data. Passwords are bcrypt hashes; five failed sign-ins lock a username for five minutes.
 
-* **Robust Parsing:** High-accuracy extraction for ABSA PDF statements using `pdfplumber`.
-* **Receipt Stitching:** OCR-powered receipt scanning using `pytesseract` and `OpenCV` to match physical slips to bank records.
-* **Sign Correction:** Intelligent logic to distinguish between Credits (Income) and Debits (Expenses) based on balance fluctuations.
+## Layout
 
-### 3. The Financial Vault (Document Management)
+| Path | What |
+|---|---|
+| `2sc_finance_mvp/main.py` | the Streamlit app |
+| `2sc_finance_mvp/logic/` | statement parsing, checks, categorisation, analytics events |
+| `2sc_finance_mvp/database/` | MySQL access (one connection pool), statement saving, receipt matching |
+| `2sc_finance_mvp/ui/` | theme, components, and the web assets they load |
+| `2sc_finance_mvp/migrations/` | the database schema, owned by Alembic |
+| `2sc_finance_mvp/tests/` | unit, app-boot and database integration tests |
+| `2sc_finance_mvp/import_user_rules.py`, `migrate_phase2b.py` | one-off operations scripts (dry run by default) |
+| `Dockerfile`, `deploy/` | the image, its leak check, and the GCP runbook |
+| `warehouse/` | the Finance Dataform project (product events only, never ledger data) |
 
-* **Integrity Protection:** SHA-256 file hashing to prevent duplicate statement uploads and double-counting of transactions.
-* **Relational Storage:** Documents are stored as "Parent" records in MySQL, allowing for a cascading cleanup—delete a document, and its associated transactions are purged automatically.
-* **Archive Management:** Users can rename, delete, and audit their history of uploaded statements.
+## Run it locally
 
-### 4. Intelligence & Insights
-
-* **Critical Trackers:** Specialized logic to track "Infrastructure" costs like Rent, Debt Servicing, and SARS payments.
-* **Auto-Categorization:** Keyword-based classification engine (e.g., `Checkers` → `Groceries`).
-* **Real-Time Metrics:** Dynamic calculation of Total Spend, Savings Rate, and Monthly Trends.
-
-## 🛠️ Tech Stack
-
-* **Frontend:** [Streamlit](https://streamlit.io/) (High-performance UI)
-* **Database:** [MySQL](https://www.mysql.com/) (Relational Data & Integrity)
-* **ORMs/Drivers:** `SQLAlchemy` & `mysql-connector-python`
-* **Security:** `bcrypt` (Hashing) & `python-dotenv` (Secret Management)
-* **Data Science:** `Pandas` & `NumPy`
-* **OCR/Vision:** `pdfplumber`, `pytesseract`, and `OpenCV`
-
-## ⚙️ Installation & Setup
+Needs Python 3.13 and a MySQL (or MariaDB) database.
 
 ```bash
-# 1. Clone & Navigate
-git clone https://github.com/OCTAVIAKOMSKAIKRU/documentation.git
-cd documentation
-
-# 2. Environment Setup
+git clone https://github.com/OCTAVIAKOMSKAIKRU/Second-Story-Finance-MVP-Phase-2.git
+cd Second-Story-Finance-MVP-Phase-2
 python -m venv .venv
-source .venv/bin/activate # Windows: .venv\Scripts\activate
+source .venv/bin/activate          # Windows Git Bash: source .venv/Scripts/activate
 pip install -r requirements.txt
+```
 
-# 3. Database Configuration
-# Create a .env file in the root directory:
-DB_HOST=localhost
-DB_USER=root
-DB_PASS=yourpassword
-DB_NAME=second_story
+Create `.env` in the repository root (it is git-ignored; never commit it):
+
+```
+DB_HOST=...
 DB_PORT=3306
+DB_USER=...
+DB_PASS=...
+DB_NAME=...
+```
 
-# 4. Create or update the database schema (back up an existing database first)
+Create or update the schema (back up an existing database first), then run:
+
+```bash
 cd 2sc_finance_mvp
-alembic upgrade head --sql   # optional: print the SQL it would run, changing nothing
+alembic upgrade head --sql   # optional: print the SQL, changing nothing
 alembic upgrade head
-
-# 5. Run
 streamlit run main.py
 ```
 
 After pulling a change that adds a migration, run `alembic upgrade head` again. The app checks the schema version at
-start and stops with that instruction if the database is behind; it never changes the schema itself.
+start and stops with that instruction if the database is behind; it never changes the schema itself. Reading receipt
+photos also needs the Tesseract program; without it the app asks for the amount by hand.
 
-## 🏗️ Database Schema Overview
+## Tests
 
-Alembic (`2sc_finance_mvp/migrations/`) creates and updates the schema. The main tables:
+```bash
+cd 2sc_finance_mvp
+python -m pytest -q tests
+```
 
-* **`users`**: Secure credentials and timestamps.
-* **`documents`**: Metadata for PDFs/Receipts, including file hashes for duplicate prevention.
-* **`transactions`**: The ledger, linked via `doc_id` to the parent document and `user_id` to the owner.
+The database tests are skipped unless `SS_TEST_DB=1` and the `DB_*` settings point at a **disposable** database: they
+create and empty tables. Use synthetic data only. CI (`.github/workflows/app.yml`) runs everything against a
+throwaway MariaDB, builds the image and checks it with `deploy/check_image.sh`.
 
-## 📈 Engineering Standards
+## Data rules
 
-* **Atomic Deletes:** Uses `ON DELETE CASCADE` to ensure no orphaned transactions remain when a document is removed.
-* **Batch Processing:** Uses `executemany` for 10x faster database writes compared to standard loops.
-* **State Synchronization:** Streamlit session state is synchronized with MySQL to ensure a "Single Source of Truth."
+- Real statements, payer names and exports never go into the repository, tests, logs or screenshots.
+- Settings come from the environment or `.env`; in the cloud, secrets come from Secret Manager (`deploy/README.md`).
+- The image is built from an allow-list (`.dockerignore`) and its contents are reconciled on every build.
+- Analytics events carry counts and fixed words only, after the user says yes (`warehouse/README.md`).
 
-## 🛣️ Roadmap: Towards Phase 3
+## Schema
 
-* **Predictive Budgeting:** AI-driven forecasting of upcoming month-end balances.
-* **Export Engine:** Generate professional-grade PDF/Excel financial reports.
-* **Direct API Integration:** Connecting directly to South African banking APIs for real-time syncing.
+Managed by Alembic (`2sc_finance_mvp/migrations/`): `users`, `documents`, `transactions`, `user_rules`,
+`consent_log`, `login_attempts`, and two reserved tables not used yet (`user_sessions`, `receipts`).
 
----
+## Next
 
-*Second Story Group © 2025 | Secure. Transparent. Robust.*
-
+Deployment to GCP (`deploy/README.md`): testing, then staging, then live, after the owner's decisions on the project
+and access.

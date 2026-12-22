@@ -13,7 +13,7 @@ cid="$(docker create "$IMAGE")"; docker export "$cid" | tar -t > "$work/all"; do
 # 1. /app holds exactly the tracked app files, less what .dockerignore leaves out on purpose.
 grep -E '^app/' "$work/all" | grep -v '/$' | sed 's#^app/##' | grep -vx 'requirements.txt' | sort > "$work/shipped"
 git ls-files 2sc_finance_mvp | sed 's#^2sc_finance_mvp/##' \
-  | grep -vE '^(tests/|data/|logic/bank_identifier/|config/user_rules\.json$)|(^|/)\.env|__pycache__|\.pytest_cache' | sort > "$work/expected"
+  | grep -vE '^(tests/|data/|config/user_rules\.json$)|(^|/)\.env|__pycache__|\.pytest_cache' | sort > "$work/expected"
 extra="$(comm -23 "$work/shipped" "$work/expected")"; missing="$(comm -13 "$work/shipped" "$work/expected")"
 echo "app files: $(wc -l < "$work/shipped") shipped, $(wc -l < "$work/expected") expected"
 [ -z "$extra" ] || { echo "FAIL shipped but not expected:"; echo "$extra" | sed 's/^/  /'; fail=1; }
