@@ -15,7 +15,9 @@ no cloud service does. Product analytics are built and switched off until a topi
 4. **Reconcile**: relabel lines; the app offers to remember the label as a personal rule for future statements.
 5. **Vault**: saved statements and receipts, personal rules, and the usage-counts consent switch.
 
-Every user sees only their own data. Passwords are bcrypt hashes; five failed sign-ins lock a username for five minutes.
+Every user sees only their own data. Passwords are bcrypt hashes; five failed sign-ins lock a username for five minutes,
+and a refused sign-in takes the same time whether or not the username exists. New accounts are capped at 20 per ten
+minutes for the whole service; limits per address belong at the edge (Cloud Armor) when it is deployed.
 
 ## Layout
 
@@ -110,7 +112,7 @@ throwaway MariaDB, builds the image and checks it with `deploy/check_image.sh`.
 ## Schema
 
 Managed by Alembic (`2sc_finance_mvp/migrations/`): `users`, `documents`, `transactions`, `user_rules`,
-`consent_log`, `login_attempts`, and two reserved tables not used yet (`user_sessions`, `receipts`).
+`consent_log`, `login_attempts`, `user_sessions` (API sign-ins), and one reserved table not used yet (`receipts`).
 
 ## Next
 

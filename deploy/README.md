@@ -133,3 +133,7 @@ does not change the database password; rotate it on Clever Cloud if the secret m
 - Cost: an open browser tab keeps a websocket, and Cloud Run bills the instance while it is open.
 - The image is large (about 1.3 GB, mostly OpenCV, pandas and Plotly), so cold starts are slow with `--min-instances=0`.
 - No automatic deploy from GitHub yet: it needs Workload Identity Federation and the owner's IAM decisions.
+- The app limits new accounts for the whole service (20 per ten minutes) and locks a username after five failed
+  sign-ins, but it keeps nothing about callers' addresses, so it cannot limit one address. Before going live, put
+  rate limits per address on `/api/v1/sessions` and `/api/v1/users` at the edge (Cloud Armor on a load balancer in
+  front of Cloud Run); this needs the owner's decision, as it adds a load balancer and its cost.

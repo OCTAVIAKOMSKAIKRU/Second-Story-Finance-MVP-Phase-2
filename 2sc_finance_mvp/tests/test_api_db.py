@@ -59,6 +59,17 @@ def _sql(q, *p):
     conn.commit(); conn.close(); return rows
 
 
+def test_registration_ceiling_is_a_429():
+    n = _sql("SELECT COUNT(*) FROM users WHERE created_at > NOW() - INTERVAL %s SECOND", db.REGISTRATION_WINDOW_S)[0][0]
+    try:
+        for i in range(db.REGISTRATION_LIMIT - n):
+            assert call(api, "POST", "/users", **as_json({"username": f"cap_{i}_t", "password": "ceiling-password"})).status == 201
+        r = call(api, "POST", "/users", **as_json({"username": "one_more_t", "password": "ceiling-password"}))
+        assert r.status == 429 and r.json()["error"]["code"] == "busy"
+    finally:
+        _sql("UPDATE users SET created_at = NOW() - INTERVAL 1 DAY")
+
+
 def test_register_rules():
     assert call(api, "POST", "/users", **as_json({"username": "x", "password": "long-enough-1"})).status == 400
     assert call(api, "POST", "/users", **as_json({"username": "reg_t", "password": "long-enough-1"})).status == 201

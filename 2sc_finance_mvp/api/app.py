@@ -204,6 +204,8 @@ def openapi(request):
 
 def register(request, data):
     good, msg = db.register_user(_str(data, "username", 50), _str(data, "password", 200))
+    if msg == db.REGISTRATION_BUSY:
+        raise ApiError(429, "busy", msg)
     if not good:
         fail_from(msg, 409 if "taken" in msg else 400)
     return ok({"registered": True}, 201)
