@@ -22,7 +22,8 @@ Every user sees only their own data. Passwords are bcrypt hashes; five failed si
 | Path | What |
 |---|---|
 | `2sc_finance_mvp/main.py` | the Streamlit app |
-| `2sc_finance_mvp/serve.py` | the image's entry point: runs `main.py` and compresses Streamlit's static files |
+| `2sc_finance_mvp/serve.py` | the image's entry point: runs `main.py`, mounts the API and compresses Streamlit's static files |
+| `2sc_finance_mvp/api/` | API v1 at `/api/v1`: the same logic for the coming web app and for agents |
 | `2sc_finance_mvp/logic/` | statement parsing, checks, categorisation, analytics events |
 | `2sc_finance_mvp/database/` | MySQL access (one connection pool), statement saving, receipt matching |
 | `2sc_finance_mvp/ui/` | theme, components, and the web assets they load |
@@ -72,7 +73,21 @@ photos also needs the Tesseract program; without it the app asks for the amount 
 Measured on a phone profile with an empty cache: the first visit downloads about 1.2 MB (it was 3.2 MB before
 `serve.py` compressed Streamlit's files), and a repeat visit about 1 KB plus the live connection, because those files
 are cached for a year. The app still needs a connection for every action; offline use with queued changes is the
-planned web app and API (option B), not built yet.
+planned web app (option B), which will use the API below. The web app is not built yet.
+
+## API
+
+`streamlit run serve.py` serves the app and API v1 at `/api/v1` (the image does this). The contract is at
+`/api/v1/openapi.json`. It calls the same functions as the app, so a statement saved through either gives the same
+ledger and figures.
+
+- Sign in with `POST /api/v1/sessions`: it returns a token for `Authorization: Bearer`, valid 14 days, and sets an
+  HttpOnly cookie. Changes signed by the cookie must also send an `X-Requested-With` header. Only a hash of each token
+  is stored, and five failed sign-ins lock a username for five minutes, as in the app.
+- Every route acts only on the signed-in user's data.
+- `POST /statements/check` reads and checks a PDF and saves nothing. `POST /statements` re-reads it on the server with
+  the user's review decisions; sending the same file again stores nothing twice, so a queued save is safe to retry.
+- Uploads are capped at 10 MB and JSON bodies at 64 KB before they are parsed.
 
 ## Tests
 

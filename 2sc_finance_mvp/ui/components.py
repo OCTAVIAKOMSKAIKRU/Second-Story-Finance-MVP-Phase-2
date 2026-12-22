@@ -5,7 +5,7 @@ import os
 import pandas as pd
 import streamlit as st
 from logic.categorize import ALL_CATEGORIES, SET_ASIDE, categorize_transaction
-from logic.validation import summarise, spend_by_category, ACTIONS
+from logic.validation import period_summary, ACTIONS
 
 _WEB = os.path.join(os.path.dirname(__file__), "web")
 COLORS = {"Rent & Accommodation": "#333B30", "Tax & Government": "#7d4f50", "Groceries & Essentials": "#576553",
@@ -53,21 +53,11 @@ def saved_ledger(df, key="ledger_saved", epoch=0):
                 months=[dict(k=m, label=pd.Timestamp(m + "-01").strftime("%b %Y")) for m in months], rows=rows, initial_review=dict(actions={}, cats={}))
     return _LEDGER(key=key, data=data, on_recat_change=lambda: None)
 
-def _period(d):
-    s = summarise(d)
-    by_cat, returned = spend_by_category(d)
-    cat, amt = d["category"], d["amount"].astype(float)
-    return dict(income=s["income"], spend=s["spend"], net=s["net"], rate=s["rate"], other_credits=s["other_credits"], emergency=s["emergency"],
-                set_aside=s["set_aside"], by_cat=by_cat, returned=returned,
-                rent=round(float(-amt[(cat == "Rent & Accommodation") & (amt < 0)].sum()), 2),
-                card=round(float(-amt[(cat == "Credit Card Payment") & (amt < 0)].sum()), 2),
-                receipts=int((d.get("receipt_matched", pd.Series(0, index=d.index)).fillna(0).astype(int) == 1).sum()))
-
 def reflect(df, animate=True, key="reflect"):
     """The demo's Reflect step for the stored ledger."""
     keys = sorted(df["date"].dt.strftime("%Y-%m").unique())
     month_of = df["date"].dt.strftime("%Y-%m")
-    summaries = {"all": _period(df)}
-    summaries.update({k: _period(df[month_of == k]) for k in keys})
+    summaries = {"all": period_summary(df)}
+    summaries.update({k: period_summary(df[month_of == k]) for k in keys})
     periods = [dict(k="all", label="All months")] + [dict(k=k, label=pd.Timestamp(k + "-01").strftime("%b %Y")) for k in keys]
     _REFLECT(key=key, data=dict(key=key, animate=animate, colors=COLORS, periods=periods, summaries=summaries))

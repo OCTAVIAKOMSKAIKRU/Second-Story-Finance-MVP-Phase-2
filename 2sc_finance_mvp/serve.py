@@ -4,11 +4,14 @@ would otherwise add. Run with:  streamlit run serve.py
 - Streamlit serves its static files (about 3 MB of JavaScript, CSS and fonts on a first visit) uncompressed and
   expects a proxy in front to compress them. Cloud Run has none, so StaticGZip compresses /static/ here. Those files
   are content-hashed and cached by browsers for a year, so each phone pays for them once.
-- Later phases mount the API alongside Streamlit through st.App's routes.
+- The API (api/app.py) is mounted at /api/v1, beside the Streamlit app, in the same process and connection pool.
 """
 import streamlit as st
 from starlette.middleware import Middleware
 from starlette.middleware.gzip import GZipMiddleware
+from starlette.routing import Mount
+
+from api.app import api
 
 
 # Formats that are already compressed: gzip would spend CPU and save nothing.
@@ -31,4 +34,4 @@ class StaticGZip:
             await self.app(scope, receive, send)
 
 
-app = st.App("main.py", middleware=[Middleware(StaticGZip)])
+app = st.App("main.py", routes=[Mount("/api/v1", app=api)], middleware=[Middleware(StaticGZip)])

@@ -221,6 +221,10 @@ def get_user_transactions(user_id):
     """Fetches all transactions for the user to populate the UI automatically."""
     return _fetch("SELECT * FROM transactions WHERE user_id = %s ORDER BY date DESC, id DESC", (user_id,))
 
+def owns_transaction(user_id, tx_id):
+    """True when this line is in the user's own ledger."""
+    return _fetch("SELECT 1 AS x FROM transactions WHERE id = %s AND user_id = %s", (int(tx_id), user_id), one=True) is not None
+
 def update_mysql_records(df, user_id):
     """
     Saves category edits from the Reconcile table. Only the category changes; only the user's own rows are touched.
@@ -394,3 +398,52 @@ def add_failed_login(username):
 
 def clear_failed_logins(username):
     _attempts_write("DELETE FROM login_attempts WHERE key_hash = %s", (_attempt_key(username),))
+
+# --- API SESSIONS (user_sessions) ---
+# The API's sign-in tokens. Only a SHA-256 of each token is stored, so a copy of the table cannot sign anyone in.
+# Expiry uses the database clock. IP address and user agent are left empty: they are personal data the app does
+# not need. These raise ConnectionError when the database is unreachable, so the API can answer 503, not 401.
+
+def _session_conn():
+    conn = get_db_connection()
+    if conn is None:
+        raise ConnectionError("database unreachable")
+    return conn
+
+def create_session(user_id, token_hash, ttl_s):
+    """Stores a new session; returns its expiry (database time)."""
+    conn = _session_conn()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("INSERT INTO user_sessions (session_id, user_id, expires_at) VALUES (%s, %s, NOW() + INTERVAL %s SECOND)",
+                       (token_hash, int(user_id), int(ttl_s)))
+        # keep the table small: expired and signed-out sessions are never needed again
+        cursor.execute("DELETE FROM user_sessions WHERE (expires_at < NOW() OR is_active = FALSE) LIMIT 1000")
+        conn.commit()
+        cursor.execute("SELECT expires_at FROM user_sessions WHERE session_id = %s", (token_hash,))
+        return cursor.fetchone()[0]
+    finally:
+        conn.close()
+
+def session_user(token_hash):
+    """The user_id of an active, unexpired session, or None."""
+    conn = _session_conn()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT user_id FROM user_sessions WHERE session_id = %s AND is_active = TRUE AND expires_at > NOW()",
+                       (token_hash,))
+        row = cursor.fetchone()
+        return int(row[0]) if row else None
+    finally:
+        conn.close()
+
+def end_session(token_hash):
+    """Signs one session out. Returns True if it was active."""
+    conn = _session_conn()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE user_sessions SET is_active = FALSE WHERE session_id = %s AND is_active = TRUE", (token_hash,))
+        conn.commit()
+        return cursor.rowcount == 1
+    finally:
+        conn.close()
