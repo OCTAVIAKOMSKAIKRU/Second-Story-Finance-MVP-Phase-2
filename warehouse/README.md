@@ -3,6 +3,8 @@
 A Dataform project that turns Finance product events into sessions, users and a daily table for the Finance dashboard.
 It is separate from every other brand: its own landing table, datasets, checks and GCP project. It reads nothing else.
 
+**Consent:** the app asks before sending anything (equal Yes and No, off by default), stores each answer append-only in its own `consent_log` table, and lets the user change it in Vault. A new `CONSENT_VERSION` in `logic/analytics.py` asks everyone again.
+
 **Status:** compiles, and the compiled SQL was checked read-only in BigQuery on synthetic events written inline
 (2026-12-22). Not deployed: no dataset, topic or schedule exists. The app's publisher is built and switched off.
 
@@ -74,6 +76,6 @@ Needs Node 24.15 or later and touches no GCP. CI runs it on every change to `war
 
 ## Unknown
 
-- The consent wording, and where consent is stored.
+- How a user asks for the counts already sent to be deleted (the app has no request route yet).
 - The Finance project, the app's production identity and the runner account (setup steps 0 and 7).
 - Whether the Pub/Sub subscription writes `event_ts` and `properties` into TIMESTAMP and JSON as expected: setup step 8.

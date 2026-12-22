@@ -39,14 +39,13 @@ def test_anything_outside_the_allow_list_is_refused(name, props):
 def sent(monkeypatch):
     out = []
     monkeypatch.setattr(a, "_publish", lambda topic, e: out.append((topic, e)))
-    for k in ("SS_ANALYTICS_TOPIC", "SS_ANALYTICS_PEPPER", "SS_ANALYTICS_CONSENT_VERSION"):
+    for k in ("SS_ANALYTICS_TOPIC", "SS_ANALYTICS_PEPPER"):
         monkeypatch.delenv(k, raising=False)
     return out
 
 def configure(monkeypatch):
     monkeypatch.setenv("SS_ANALYTICS_TOPIC", "projects/example/topics/events")
     monkeypatch.setenv("SS_ANALYTICS_PEPPER", PEPPER)
-    monkeypatch.setenv("SS_ANALYTICS_CONSENT_VERSION", "v1")
 
 def test_nothing_is_sent_when_not_configured(sent):
     assert a.emit("account_created", 1, "anon-1", consented=True) is None and sent == []
@@ -58,7 +57,7 @@ def test_nothing_is_sent_without_consent(sent, monkeypatch):
 def test_sent_when_configured_and_consented(sent, monkeypatch):
     configure(monkeypatch)
     e = a.emit("rule_remembered", 1, "anon-1", consented=True, source="reconcile", lines_relabelled=5)
-    assert sent == [("projects/example/topics/events", e)] and e["consent_version"] == "v1"
+    assert sent == [("projects/example/topics/events", e)] and e["consent_version"] == a.CONSENT_VERSION
 
 def test_a_bad_event_or_failed_send_never_raises(sent, monkeypatch):
     configure(monkeypatch)
@@ -66,3 +65,23 @@ def test_a_bad_event_or_failed_send_never_raises(sent, monkeypatch):
     def boom(topic, e): raise ConnectionError("network down")
     monkeypatch.setattr(a, "_publish", boom)
     assert a.emit("account_created", 1, "anon-1", consented=True) is None
+
+YES = {"granted": True, "version": a.CONSENT_VERSION}
+NO = {"granted": False, "version": a.CONSENT_VERSION}
+OLD_YES = {"granted": True, "version": "2020-01-01.0"}
+
+def test_only_a_yes_to_the_current_version_counts():
+    assert a.consent_given(YES)
+    assert not a.consent_given(NO) and not a.consent_given(OLD_YES) and not a.consent_given(None) and not a.consent_given({})
+
+def test_no_prompt_while_analytics_is_off(sent):
+    assert not a.needs_consent_prompt(None)
+
+def test_prompt_until_the_current_version_is_answered_either_way(sent, monkeypatch):
+    configure(monkeypatch)
+    assert a.needs_consent_prompt(None) and a.needs_consent_prompt(OLD_YES)    # never asked; or asked about older text
+    assert not a.needs_consent_prompt(YES) and not a.needs_consent_prompt(NO)  # a no is an answer too: not asked again
+
+def test_consent_text_names_what_is_never_sent():
+    never = a.CONSENT_TEXT["never"].lower()
+    assert all(w in never for w in ("amounts", "balances", "descriptions", "payers", "username", "account number"))

@@ -138,3 +138,15 @@ def test_rules_cannot_be_forgotten_by_another_user(users):
 def test_like_wildcards_in_a_pattern_are_literal(users):
     a, _ = users
     assert db.preview_rule(a, "AC%E PAY", "Monthly Income") == 0 and db.preview_rule(a, "ACM_ PAY", "Monthly Income") == 0
+
+def test_consent_is_append_only_and_the_latest_answer_wins(users):
+    a, b = users
+    assert db.get_consent(a, "analytics") is None
+    assert db.record_consent(a, "analytics", "v1", True)[0] and db.record_consent(a, "analytics", "v1", False)[0]
+    got = db.get_consent(a, "analytics")
+    assert got["granted"] is False and got["version"] == "v1" and got["decided_at"] is not None
+    assert db.get_consent(b, "analytics") is None                       # one user's answer never applies to another
+    conn = db.get_db_connection(); c = conn.cursor()
+    c.execute("SELECT COUNT(*) FROM consent_log WHERE user_id = %s", (a,)); assert c.fetchone()[0] == 2   # history kept
+    conn.close()
+    assert db.record_consent(a, "", "v1", True)[0] is False and db.record_consent(a, "analytics", "v" * 31, True)[0] is False
