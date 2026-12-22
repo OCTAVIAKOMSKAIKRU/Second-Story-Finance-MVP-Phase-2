@@ -4,9 +4,9 @@ name: app
 # disposable CI container that exists only for this run.
 on:
   push:
-    paths: ["2sc_finance_mvp/**", "requirements.txt", "Dockerfile", ".dockerignore", "deploy/**", ".github/workflows/app.yml"]
+    paths: ["2sc_finance_mvp/**", "requirements.txt", "requirements.lock", "Dockerfile", ".dockerignore", "deploy/**", ".github/workflows/app.yml"]
   pull_request:
-    paths: ["2sc_finance_mvp/**", "requirements.txt", "Dockerfile", ".dockerignore", "deploy/**", ".github/workflows/app.yml"]
+    paths: ["2sc_finance_mvp/**", "requirements.txt", "requirements.lock", "Dockerfile", ".dockerignore", "deploy/**", ".github/workflows/app.yml"]
 permissions:
   contents: read
 jobs:
@@ -37,7 +37,7 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.lock
       - name: Migrations apply to an empty database
         working-directory: 2sc_finance_mvp
         run: alembic upgrade head && alembic current | grep -q "(head)"
