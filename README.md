@@ -55,6 +55,14 @@ DB_PORT=3306
 DB_USER=...
 DB_PASS=...
 DB_NAME=...
+SS_TOTP_KEY=...
+```
+
+`SS_TOTP_KEY` encrypts each user's authenticator key; without it nobody can sign in. Make one, separate from any
+other environment's, and paste it into `.env`:
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
 Create or update the schema (back up an existing database first), then run:
@@ -83,9 +91,13 @@ planned web app (option B), which will use the API below. The web app is not bui
 `/api/v1/openapi.json`. It calls the same functions as the app, so a statement saved through either gives the same
 ledger and figures.
 
-- Sign in with `POST /api/v1/sessions`: it returns a token for `Authorization: Bearer`, valid 14 days, and sets an
-  HttpOnly cookie. Changes signed by the cookie must also send an `X-Requested-With` header. Only a hash of each token
-  is stored, and five failed sign-ins lock a username for five minutes, as in the app.
+- Sign-in has two steps (NIST SP 800-63B-4 AAL2), in the app and the API alike: the password, then a 6-digit code
+  from an authenticator app or a one-use recovery code. A new account sets up its authenticator at its first sign-in.
+  A session ends 24 hours after sign-in, or after 1 hour unused; within the 24 hours the password alone resumes it.
+  SMS codes are not offered. Details and sources: `deploy/README.md`, Session policy.
+- Sign in with `POST /api/v1/sessions`: it returns a token for `Authorization: Bearer` and sets an HttpOnly cookie.
+  Changes signed by the cookie must also send an `X-Requested-With` header. Only a hash of each token is stored, and
+  five failures (password or code) lock a username for five minutes, as in the app.
 - Every route acts only on the signed-in user's data.
 - `POST /statements/check` reads and checks a PDF and saves nothing. `POST /statements` re-reads it on the server with
   the user's review decisions; sending the same file again stores nothing twice, so a queued save is safe to retry.
@@ -112,7 +124,8 @@ throwaway MariaDB, builds the image and checks it with `deploy/check_image.sh`.
 ## Schema
 
 Managed by Alembic (`2sc_finance_mvp/migrations/`): `users`, `documents`, `transactions`, `user_rules`,
-`consent_log`, `login_attempts`, `user_sessions` (API sign-ins), and one reserved table not used yet (`receipts`).
+`consent_log`, `login_attempts`, `user_sessions` (API sign-ins), `recovery_codes` (hashes only), and one reserved
+table not used yet (`receipts`). The authenticator key is stored encrypted on `users`.
 
 ## Next
 

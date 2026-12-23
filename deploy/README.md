@@ -19,12 +19,13 @@ image (`deploy/check_image.sh` fails the build if one is), a file in git, a log 
 |---|---|---|---|
 | `DB_PASS` | `database/engine.py` | **yes** | Secret Manager `finance-db-pass`, pinned version |
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_NAME` | `database/engine.py` | no, but not public either | service environment |
+| `SS_TOTP_KEY` | `database/second_factor.py` | **yes** | Secret Manager `finance-totp-key`, pinned version. Encrypts each user's authenticator key; without it nobody can sign in (the app fails closed) |
 | `SS_ANALYTICS_PEPPER` | `logic/analytics.py` | **yes** | Secret Manager, only when analytics is switched on (see `warehouse/setup/README.md`) |
 | `SS_ANALYTICS_TOPIC` | `logic/analytics.py` | no | service environment, only when analytics is on |
 | `PORT` | `Dockerfile` | no | set by Cloud Run |
 | `SS_TEST_DB`, `SS_USER_RULES` | tests, `import_user_rules.py` | no | never set in production |
 
-Count check: 2 secrets with analytics off (`DB_PASS` only, plus the pepper when on). Secret Manager should hold
+Count check: 2 secrets with analytics off (`DB_PASS` and `SS_TOTP_KEY`), 3 with it on (plus the pepper). Secret Manager should hold
 exactly those, and the runtime account should be able to read exactly those.
 
 ## 0. Decide first (owner)
@@ -65,10 +66,23 @@ read -rs DB_PASS_INPUT && printf '%s' "$DB_PASS_INPUT" | gcloud secrets create f
 Use a password that has only ever lived in Secret Manager and your own `.env`: if it was ever shared anywhere else,
 rotate it on the database first and store only the new one.
 
+The sign-in code key, generated straight into Secret Manager so it is never printed:
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode(), end='')" \
+  | gcloud secrets create finance-totp-key --data-file=- \
+  --replication-policy=user-managed --locations="$REGION" --project="$PROJECT"
+```
+
+Use a separate key for staging and production. Losing it, or replacing it, turns every user's authenticator off:
+they would each need to set it up again with a recovery path you provide. Never rotate it by replacing the version
+without a re-encryption step (not built yet).
+
 ## 3. Runtime identity (no key files)
 
 A new service account `finance-app@$PROJECT.iam.gserviceaccount.com` with **only**
-`roles/secretmanager.secretAccessor` on the secret `finance-db-pass` (on the secret, not the project). Add the pepper
+`roles/secretmanager.secretAccessor` on the secrets `finance-db-pass` and `finance-totp-key` (on each secret, not
+the project). Add the pepper
 secret and `roles/pubsub.publisher` on the topic only when analytics is switched on.
 
 ## 4. Build the image in GCP
@@ -102,7 +116,7 @@ gcloud run deploy finance-app --project="$PROJECT" --region="$REGION" \
   --image="$REGION-docker.pkg.dev/$PROJECT/finance/app:<tag from step 4>" \
   --service-account="finance-app@$PROJECT.iam.gserviceaccount.com" \
   --set-env-vars="DB_HOST=<host>,DB_PORT=<port>,DB_USER=<user>,DB_NAME=<name>" \
-  --set-secrets="DB_PASS=finance-db-pass:1" \
+  --set-secrets="DB_PASS=finance-db-pass:1,SS_TOTP_KEY=finance-totp-key:1" \
   --allow-unauthenticated --session-affinity --timeout=3600 \
   --min-instances=0 --max-instances=2 --memory=1Gi --cpu=1
 ```
@@ -220,13 +234,22 @@ address and policy, in that order.
 
 ## Session policy (ASVS 5.0 V7.1.1: timeouts documented with their justification)
 
+Owner decision (23 Dec 2026): sign-in is at **NIST AAL2**, because the app holds bank-statement data. Both the API and
+the Streamlit app apply the same limits.
+
 | | Now | Standard |
 |---|---|---|
-| Absolute lifetime | 14 days from sign-in (database clock) | NIST AAL1: SHOULD be no more than 30 days: **met** |
-| Inactivity timeout | none | NIST AAL1: "MAY be applied but is not required"; ASVS 5.0 V7.3.1 (level 2): required, set by risk analysis: **gap at level 2** |
+| Factors | password, then a 6-digit authenticator-app code (TOTP) or a saved recovery code | NIST AAL2: two factors: **met** |
+| Absolute lifetime | 24 hours from sign-in (API: database clock; Streamlit: server clock) | NIST AAL2: SHOULD be no more than 24 hours: **met** |
+| Inactivity timeout | 1 hour; an idle session within its 24 hours resumes with the password alone | NIST AAL2: SHOULD be no more than 1 hour, and allows password-only resumption; ASVS V7.3.1: **met** |
+| Code reuse | each code accepted once (newest accepted time step stored) | NIST: "SHALL accept a given OTP only once": **met** |
+| Authenticator key | encrypted with `SS_TOTP_KEY` (Fernet), kept outside the database | NIST: "SHALL be strongly protected against unauthorized disclosure": **met** |
+| Recovery codes | 8, 100 bits each, bcrypt hashes only, one use, a replacement issued on use | NIST: at least 64 bits, hashed, invalidated and replaced on use: **met** |
+| Wrong codes | count toward the same 5-in-5-minutes lockout as wrong passwords | NIST: rate limiting required: **met** |
 | Sign-out | ends the session on the server at once | ASVS V7.4.1: **met** |
-| Token | 256-bit random, only its SHA-256 stored | ASVS V7.2.3 (CSPRNG, at least 128 bits): **met** |
-| Cookie | `ssf_session`, HttpOnly, Secure, SameSite=Strict, Path=/api/, kept 14 days | ASVS V3.3.1 (level 1): the name needs the `__Host-` or `__Secure-` prefix: **gap** |
+| Token | 256-bit random, only its SHA-256 stored; a new token after setup and after resuming | ASVS V7.2.3, V7.2.4: **met** |
+| Cookie | `ssf_session`, HttpOnly, Secure, SameSite=Strict, Path=/api/, kept 24 hours | ASVS V3.3.1 (level 1): the name needs the `__Host-` or `__Secure-` prefix: **gap** |
+| SMS codes | not offered | NIST lists codes over the phone network as "restricted" |
 
 What the sources say, each read from the source itself on 23 Dec 2026:
 
@@ -252,19 +275,22 @@ What the sources say, each read from the source itself on 23 Dec 2026:
 - Not found: a published, verifiable source on how South African banks time out mobile sessions. Nothing here relies
   on it.
 
-What this means for this app (for the owner's decision):
+What this means for offline use on mobile:
 
-- With passwords only, the app is at NIST AAL1, and 14 days is within AAL1's 30-day guidance.
-- The 14-day cookie is persistent, which NIST advises against for bearer tokens, and the idle timeouts OWASP
-  suggests are minutes, not days. Both pull against offline use on mobile data, where people reconnect days later.
-  ASVS V7.1.1 allows that trade-off only if it is written down with its reason, as here.
-- For bank-statement data, a risk analysis may well call for AAL2 (a second factor) later. AAL2 would cap sessions at
-  24 hours, with 1 hour of inactivity.
+- A person who comes back after more than an hour enters their password; after 24 hours, the password and a code.
+  The authenticator app works without signal or data, so the extra step costs no data.
+- The offline outbox (phase 3) must keep queued changes on the phone through a new sign-in and send them after it,
+  so nothing queued is lost when a session ends.
+- The idle timeout is 1 hour, longer than OWASP's suggested 15 to 30 minutes for low-risk apps; it follows NIST's
+  AAL2 ceiling, because shorter timeouts on mobile data would make people sign in again mid-task. Recorded here as
+  the justification ASVS V7.1.1 asks for.
 
 Open owner decisions:
-- An inactivity timeout, needed for ASVS level 2. It can slide the existing `expires_at` within the 14-day cap, so it
-  needs no schema change.
 - The cookie prefix, needed for ASVS level 1. It is a small code change in `api/app.py`.
+- Account recovery when someone loses both their phone and their recovery codes: there is no route for it yet. Until
+  there is, it is a manual, identity-checked reset by the operator (clear `totp_*` for that user and delete their
+  `recovery_codes`), which itself needs a written procedure.
+- Rotating `SS_TOTP_KEY` needs a re-encryption step, not built.
 
 ## Rollback and undo
 
@@ -277,6 +303,8 @@ does not change the database password; rotate it on Clever Cloud if the secret m
 ## Known risks
 
 - The database connection uses TLS when the server offers it, but the app does not verify the server certificate yet.
+- Losing `SS_TOTP_KEY` locks every user out of sign-in until each sets up codes again (see Session policy). Keep
+  Secret Manager's versions; never destroy a version still in use.
 - Cost: an open browser tab keeps a websocket, and Cloud Run bills the instance while it is open.
 - The image is large (about 1.3 GB, mostly OpenCV, pandas and Plotly), so cold starts are slow with `--min-instances=0`.
 - No automatic deploy from GitHub yet: it needs Workload Identity Federation and the owner's IAM decisions.
@@ -284,5 +312,7 @@ does not change the database password; rotate it on Clever Cloud if the secret m
   sign-ins, but it keeps nothing about callers' addresses, so it cannot limit one address. Before going live, put
   rate limits per address on `/api/v1/sessions` and `/api/v1/users` at the edge: step 8 (Cloud Armor). It needs the
   owner's decision, as it adds a load balancer and its cost.
-- Sessions have no inactivity timeout and the session cookie lacks the `__Host-`/`__Secure-` prefix: see Session
-  policy above.
+- The session cookie lacks the `__Host-`/`__Secure-` prefix: see Session policy above.
+- Existing accounts, and new ones, set up their authenticator after the password alone (NIST permits binding a first
+  authenticator this way). Someone who already knows a user's password and signs in before that user does could set
+  up codes on their phone instead. Users who already sign in should be told to set up codes promptly.

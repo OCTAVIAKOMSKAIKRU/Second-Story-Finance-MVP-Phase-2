@@ -28,7 +28,8 @@ def test_health_and_contract_need_no_sign_in():
 
 
 @pytest.mark.parametrize("method,path", [("GET", "/transactions"), ("GET", "/summary"), ("GET", "/documents"),
-                                         ("GET", "/rules"), ("GET", "/consent"), ("DELETE", "/sessions/current")])
+                                         ("GET", "/rules"), ("GET", "/consent"), ("DELETE", "/sessions/current"),
+                                         ("GET", "/second-factor"), ("POST", "/second-factor")])
 def test_user_routes_refuse_requests_without_a_session(method, path):
     r = call(api, method, path)
     assert r.status == 401 and r.json()["error"]["code"] == "unauthenticated"
@@ -55,3 +56,10 @@ def test_errors_never_carry_internal_detail(monkeypatch):
     monkeypatch.setattr(api_app.db, "register_user", boom)
     r = call(api, "POST", "/users", **as_json({"username": "someone", "password": "long-enough-1"}))
     assert r.status == 500 and b"secret" not in r.body and r.json()["error"]["code"] == "internal"
+
+
+def test_sign_in_fails_closed_without_the_code_key(monkeypatch):
+    """No SS_TOTP_KEY means no second factor can be checked, so nobody is signed in on a password alone."""
+    monkeypatch.delenv("SS_TOTP_KEY", raising=False)
+    r = call(api, "POST", "/sessions", **as_json({"username": "someone", "password": "long-enough-1"}))
+    assert r.status == 503 and r.json()["error"]["code"] == "not_configured"

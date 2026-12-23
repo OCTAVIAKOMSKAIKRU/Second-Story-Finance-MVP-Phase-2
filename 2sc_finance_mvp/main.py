@@ -1,4 +1,5 @@
 import hashlib
+import time
 import pandas as pd
 import streamlit as st
 from logic.parsers import parse_absa_robust, parse_receipt_ocr
@@ -13,6 +14,9 @@ from database.db_manager import (init_db, login_user, register_user, get_user_tr
 from database.ingest import save_statement
 from database.receipts import match_receipt
 from security import is_locked, record_failure, reset_attempts
+from database import second_factor as mfa
+from database.db_manager import SESSION_MAX_S, SESSION_IDLE_S  # NIST AAL2 limits, the same as the API's
+from logic import totp
 from ui.theme import apply_theme, brand_header, sidebar_logo, section, empty
 from ui.components import review_ledger, saved_ledger, reflect
 
@@ -20,7 +24,9 @@ st.set_page_config(page_title="Second Story Finance", layout="wide")
 apply_theme()
 UPLOAD, CHECK, REFLECT, RECONCILE, VAULT = TABS = ["1 · Upload", "2 · Check", "3 · Reflect", "4 · Reconcile", "5 · Vault"]
 DEFAULTS = dict(user_id=None, username=None, pending=None, flash=None, goto=None, db_ready=False, up_nonce=0, rc_nonce=0, err=None, epoch=0, teach=None, asked=(),
-                anon_id=new_anonymous_id(), consent=None, consent_loaded=False, new_account=False)
+                anon_id=new_anonymous_id(), consent=None, consent_loaded=False, new_account=False,
+                auth_stage=None, pending_uid=None, pending_name=None, setup_secret=None, show_codes=None,
+                signed_in_at=0.0, last_seen=0.0, idle=False)
 for k, v in DEFAULTS.items():
     st.session_state.setdefault(k, v)
 if not st.session_state.db_ready:  # schema check once per session, not on every rerun
@@ -127,7 +133,104 @@ def ask_income(df):
             else: st.error(msg)
 
 # ---------------- AUTH
+def sign_out(note=None):
+    for k in list(st.session_state.keys()): del st.session_state[k]
+    if note: st.session_state.flash = note
+    st.rerun()
+
+def signed_in(uid_, name):
+    """Second factor passed: the session starts now, for at most 24 hours."""
+    now = time.time()
+    st.session_state.update(user_id=uid_, username=name, auth_stage=None, pending_uid=None, pending_name=None,
+                            setup_secret=None, signed_in_at=now, last_seen=now, idle=False)
+
+def password_step(u, p):
+    """The first factor. Returns the user_id or None, with the lockout applied."""
+    if is_locked(u): st.error("Too many attempts. Please wait five minutes."); return None
+    uid_ = login_user(u, p)
+    if not uid_: record_failure(u); st.error("Invalid username or password")
+    return uid_
+
+def code_step():
+    """Second factor for an account that has one: an authenticator code or a recovery code."""
+    brand_header("One more step.", "Enter the 6-digit code from your authenticator app, or one of your recovery codes.")
+    with st.form("code"):
+        c = st.text_input("Code", max_chars=24, autocomplete="one-time-code")
+        go = st.form_submit_button("Continue", type="primary")
+    if st.button("Back"): st.session_state.update(auth_stage=None, pending_uid=None); st.rerun()
+    if go:
+        name = st.session_state.pending_name
+        if is_locked(name): st.error("Too many attempts. Please wait five minutes."); return
+        good, replacement = mfa.verify(st.session_state.pending_uid, c)
+        if not good: record_failure(name); st.error("That code is not right, or was already used. Try the newest code."); return
+        reset_attempts(name)
+        signed_in(st.session_state.pending_uid, name)
+        if replacement: st.session_state.show_codes = [replacement]
+        done(f"Welcome back, {name}.")
+
+def setup_step():
+    """Setting up the second factor: the key is shown once, then confirmed with a first code."""
+    brand_header("Protect your account.", "Second Story asks for a code from an authenticator app each time you sign in. "
+                 "It works offline on your phone and uses no data.")
+    uid_ = st.session_state.pending_uid
+    if not st.session_state.setup_secret:
+        secret, msg = mfa.begin_setup(uid_)
+        if not secret: st.error(msg); return
+        st.session_state.setup_secret = secret
+    secret = st.session_state.setup_secret
+    st.markdown("1. Install an authenticator app (Google Authenticator, Microsoft Authenticator or similar).")
+    st.link_button("2. On this phone: open it in your authenticator app", totp.setup_link(secret, st.session_state.pending_name))
+    st.markdown("Or add an account by hand with this key (time-based):")
+    st.code(totp.group(secret), language=None)
+    with st.form("confirm"):
+        c = st.text_input("3. Enter the 6-digit code the app shows", max_chars=6, autocomplete="one-time-code")
+        go = st.form_submit_button("Turn on", type="primary")
+    if go:
+        good, msg, codes = mfa.confirm_setup(uid_, c)
+        if not good: st.error(msg); return
+        signed_in(uid_, st.session_state.pending_name)
+        st.session_state.show_codes = codes
+        if st.session_state.new_account: done("Account ready. Start by uploading a statement.", UPLOAD)
+        done("Sign-in codes are on.")
+
+def show_codes():
+    """Recovery codes, shown once: they are stored only as hashes and cannot be shown again."""
+    codes = st.session_state.show_codes
+    brand_header("Save your recovery codes.", "Each one signs you in once if your phone is lost. "
+                 "Write them down or keep them somewhere safe: they will not be shown again.")
+    st.code("\n".join(codes), language=None)
+    if st.button("I have saved them", type="primary"): st.session_state.show_codes = None; st.rerun()
+
+def idle_step():
+    """Away for over an hour but within the 24 hours: the password alone resumes, as NIST allows at AAL2."""
+    name = st.session_state.username
+    brand_header("Welcome back.", f"You were away for over an hour. Enter the password for {name} to continue.")
+    with st.form("resume"):
+        p = st.text_input("Password", type="password")
+        go = st.form_submit_button("Continue", type="primary")
+    if st.button("Sign out instead"): sign_out()
+    if go and password_step(name, p) == st.session_state.user_id:
+        reset_attempts(name); st.session_state.update(idle=False, last_seen=time.time()); st.rerun()
+
+if st.session_state.flash and not st.session_state.user_id:
+    st.toast(st.session_state.flash, icon=":material/info:"); st.session_state.flash = None
+
+if st.session_state.user_id:   # session limits, checked on every interaction
+    _now = time.time()
+    if _now - st.session_state.signed_in_at > SESSION_MAX_S:
+        sign_out("Your session ended after 24 hours. Please sign in again.")
+    if not st.session_state.idle and _now - st.session_state.last_seen > SESSION_IDLE_S:
+        st.session_state.idle = True
+    if st.session_state.idle:
+        idle_step(); st.stop()
+    st.session_state.last_seen = _now
+
 if not st.session_state.user_id:
+    if not mfa.configured():
+        brand_header("Sign-in is unavailable.", "")
+        st.error(mfa.NOT_CONFIGURED); st.stop()
+    if st.session_state.auth_stage == "code": code_step(); st.stop()
+    if st.session_state.auth_stage == "setup": setup_step(); st.stop()
     brand_header('See where your money <em class="ss">actually goes.</em>', "Your statements, checked line by line, in one private place.")
     tab_l, tab_r = st.tabs(["Login", "Register"])
     with tab_l:
@@ -135,11 +238,11 @@ if not st.session_state.user_id:
             u = st.text_input("Username"); p = st.text_input("Password", type="password")
             go_in = st.form_submit_button("Login", type="primary")
         if go_in:
-            if is_locked(u): st.error("Too many attempts. Please wait five minutes.")
-            else:
-                uid = login_user(u, p)
-                if uid: reset_attempts(u); st.session_state.update(user_id=uid, username=u); done(f"Welcome back, {u}.")
-                else: record_failure(u); st.error("Invalid username or password")
+            uid_ = password_step(u, p)
+            if uid_:
+                stage = "code" if mfa.enabled(uid_) else "setup"
+                if stage == "setup": reset_attempts(u)
+                st.session_state.update(auth_stage=stage, pending_uid=uid_, pending_name=u); st.rerun()
     with tab_r:
         with st.form("register"):
             nu = st.text_input("Choose username", key="reg_u", help="3 to 50 characters: letters, numbers, dot, dash or underscore.")
@@ -147,16 +250,17 @@ if not st.session_state.user_id:
             make = st.form_submit_button("Create account")
         if make:
             ok, msg = register_user(nu, np_)
-            if ok:  # sign the new user straight in: one less step
-                st.session_state.update(user_id=login_user(nu, np_), username=nu); st.session_state.new_account = True; done("Account created. Start by uploading a statement.", UPLOAD)
+            if ok:  # straight on to the second factor: one less step
+                st.session_state.update(auth_stage="setup", pending_uid=login_user(nu, np_), pending_name=nu, new_account=True)
+                st.rerun()
             else: st.error(msg)
     st.stop()
 
+if st.session_state.show_codes: show_codes(); st.stop()
+
 uid = st.session_state.user_id
 sidebar_logo(); st.sidebar.markdown(f"**User:** {st.session_state.username}")
-if st.sidebar.button("Logout"):
-    for k in list(st.session_state.keys()): del st.session_state[k]
-    st.rerun()
+if st.sidebar.button("Logout"): sign_out()
 if not st.session_state.consent_loaded:  # once per session; decide_consent keeps it current afterwards
     st.session_state.update(consent=get_consent(uid, PURPOSE), consent_loaded=True)
 rules = get_user_rules(uid)  # this user's personal rules only; never a shared file
