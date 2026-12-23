@@ -1,0 +1,190 @@
+"""The second sign-in factor (NIST SP 800-63B-4 AAL2): an authenticator-app code, or a saved recovery code.
+
+- The authenticator key is encrypted in the database with SS_TOTP_KEY (a Fernet key kept outside the database, in
+  Secret Manager when deployed), so a copy of the database alone cannot generate codes.
+- A code is accepted only once: the newest accepted time step is stored and an older or equal one is refused.
+- Recovery codes are stored only as bcrypt hashes, shown once, and each works once. Using one issues a replacement,
+  as NIST requires ("SHALL invalidate that recovery code and SHALL issue a new saved recovery code").
+- Wrong codes count against the same sign-in lockout as wrong passwords (the caller records them).
+"""
+import logging
+import os
+import secrets
+
+import bcrypt
+from cryptography.fernet import Fernet, InvalidToken
+
+from database.db_manager import get_db_connection
+from logic import totp
+
+log = logging.getLogger(__name__)
+
+RECOVERY_CODES = 8
+_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # no 0/O or 1/I, so codes are easy to copy by hand
+_RECOVERY_LEN = 20                               # 20 chars x 5 bits = 100 bits; NIST asks for at least 64
+NOT_CONFIGURED = "Sign-in codes are not configured on this server (SS_TOTP_KEY is missing). Contact support."
+
+
+def configured():
+    """True when SS_TOTP_KEY holds a usable key. Never returns or logs the key."""
+    return _cipher() is not None
+
+
+def _cipher():
+    key = (os.getenv("SS_TOTP_KEY") or "").strip()
+    if not key:
+        return None
+    try:
+        return Fernet(key.encode())
+    except (ValueError, TypeError):
+        log.error("SS_TOTP_KEY is set but is not a valid Fernet key.")
+        return None
+
+
+def new_key():
+    """A new SS_TOTP_KEY value, for setup instructions and tests."""
+    return Fernet.generate_key().decode()
+
+
+def _conn():
+    conn = get_db_connection()
+    if conn is None:
+        raise ConnectionError("database unreachable")
+    return conn
+
+
+def status(user_id):
+    """{'enabled': bool, 'recovery_left': int}."""
+    conn = _conn()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT totp_enabled_at IS NOT NULL FROM users WHERE user_id = %s", (user_id,))
+        row = c.fetchone()
+        c.execute("SELECT COUNT(*) FROM recovery_codes WHERE user_id = %s AND used_at IS NULL", (user_id,))
+        left = c.fetchone()[0]
+        return {"enabled": bool(row and row[0]), "recovery_left": int(left)}
+    finally:
+        conn.close()
+
+
+def begin_setup(user_id):
+    """Stores a new, not yet confirmed, authenticator key and returns it (base32) to show once. Refused when the user
+    already has a confirmed one. Returns (key or None, message)."""
+    cipher = _cipher()
+    if cipher is None:
+        return None, NOT_CONFIGURED
+    secret = totp.new_secret()
+    conn = _conn()
+    try:
+        c = conn.cursor()
+        c.execute("UPDATE users SET totp_secret_enc = %s, totp_last_step = NULL "
+                  "WHERE user_id = %s AND totp_enabled_at IS NULL", (cipher.encrypt(secret.encode()).decode(), user_id))
+        conn.commit()
+        if c.rowcount != 1:
+            return None, "Sign-in codes are already set up for this account."
+        return secret, "Started."
+    finally:
+        conn.close()
+
+
+def _new_recovery_code():
+    return "".join(secrets.choice(_ALPHABET) for _ in range(_RECOVERY_LEN))
+
+
+def _store_recovery(cursor, user_id, code):
+    cursor.execute("INSERT INTO recovery_codes (user_id, code_prefix, code_hash) VALUES (%s, %s, %s)",
+                   (user_id, code[:4], bcrypt.hashpw(code.encode(), bcrypt.gensalt(rounds=10)).decode()))
+
+
+def format_recovery(code):
+    return "-".join(code[i:i + 4] for i in range(0, len(code), 4))
+
+
+def _secret(cursor, user_id, cipher):
+    cursor.execute("SELECT totp_secret_enc, totp_enabled_at IS NOT NULL, totp_last_step FROM users WHERE user_id = %s",
+                   (user_id,))
+    row = cursor.fetchone()
+    if not row or not row[0]:
+        return None, False, None
+    try:
+        return cipher.decrypt(row[0].encode()).decode(), bool(row[1]), row[2]
+    except InvalidToken:
+        log.error("A stored sign-in key could not be decrypted: SS_TOTP_KEY does not match the one it was stored with.")
+        return None, bool(row[1]), row[2]
+
+
+def confirm_setup(user_id, code):
+    """Confirms the key with a first code. Returns (ok, message, recovery codes to show once)."""
+    cipher = _cipher()
+    if cipher is None:
+        return False, NOT_CONFIGURED, []
+    conn = _conn()
+    try:
+        c = conn.cursor()
+        secret, enabled, _ = _secret(c, user_id, cipher)
+        if enabled:
+            return False, "Sign-in codes are already set up for this account.", []
+        if secret is None:
+            return False, "Start the setup first.", []
+        step = totp.matching_step(secret, code)
+        if step is None:
+            return False, "That code is not right. Check the time on your phone and try the newest code.", []
+        c.execute("UPDATE users SET totp_enabled_at = NOW(), totp_last_step = %s WHERE user_id = %s AND totp_enabled_at IS NULL",
+                  (step, user_id))
+        if c.rowcount != 1:
+            conn.rollback()
+            return False, "Sign-in codes are already set up for this account.", []
+        codes = [_new_recovery_code() for _ in range(RECOVERY_CODES)]
+        for rc in codes:
+            _store_recovery(c, user_id, rc)
+        conn.commit()
+        return True, "Sign-in codes are on.", [format_recovery(rc) for rc in codes]
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def verify(user_id, code):
+    """Checks an authenticator code or a recovery code for a user with codes enabled.
+    Returns (ok, replacement recovery code or None). A replacement is issued only when a recovery code was used."""
+    cipher = _cipher()
+    if cipher is None:
+        return False, None
+    entered = (code or "").strip().upper().replace("-", "").replace(" ", "")
+    conn = _conn()
+    try:
+        c = conn.cursor()
+        if entered.isdigit():
+            secret, enabled, _ = _secret(c, user_id, cipher)
+            step = totp.matching_step(secret, entered) if (secret and enabled) else None
+            if step is None:
+                return False, None
+            # Accept only a step newer than the last accepted one, in one statement, so a code works once even when
+            # two requests race.
+            c.execute("UPDATE users SET totp_last_step = %s WHERE user_id = %s AND totp_enabled_at IS NOT NULL "
+                      "AND (totp_last_step IS NULL OR totp_last_step < %s)", (step, user_id, step))
+            conn.commit()
+            return c.rowcount == 1, None
+        if len(entered) != _RECOVERY_LEN or any(ch not in _ALPHABET for ch in entered):
+            return False, None
+        c.execute("SELECT code_id, code_hash FROM recovery_codes WHERE user_id = %s AND code_prefix = %s AND used_at IS NULL",
+                  (user_id, entered[:4]))
+        for code_id, code_hash in c.fetchall():
+            if bcrypt.checkpw(entered.encode(), code_hash.encode()):
+                c.execute("UPDATE recovery_codes SET used_at = NOW() WHERE code_id = %s AND used_at IS NULL", (code_id,))
+                if c.rowcount != 1:
+                    conn.rollback()
+                    return False, None
+                replacement = _new_recovery_code()
+                _store_recovery(c, user_id, replacement)
+                conn.commit()
+                return True, format_recovery(replacement)
+        return False, None
+    finally:
+        conn.close()
+
+
+def enabled(user_id):
+    return status(user_id)["enabled"]

@@ -24,9 +24,11 @@ from starlette.routing import Route
 import security
 from api.spec import SPEC
 from database import db_manager as db
+from database import second_factor as mfa
 from database.ingest import save_statement
 from database.receipts import match_receipt
 from logic.analytics import CONSENT_VERSION, PURPOSE
+from logic import totp
 from logic.categorize import ALL_CATEGORIES
 from logic.parsers import parse_absa_robust
 from logic.validation import ACTIONS, apply_review, income_candidate, ledger_frame, period_summary, prepare_statement
@@ -34,7 +36,7 @@ from logic.validation import ACTIONS, apply_review, income_candidate, ledger_fra
 log = logging.getLogger(__name__)
 
 SESSION_COOKIE = "ssf_session"
-SESSION_TTL_S = 14 * 24 * 3600         # two weeks: people on mobile data may be offline for days between visits
+SESSION_TTL_S = db.SESSION_MAX_S       # NIST SP 800-63B-4 AAL2: 24 hours at most, and 1 hour idle (in db_manager)
 CSRF_HEADER = "x-requested-with"       # cookie-signed changes must carry it; a cross-site form cannot set headers
 MAX_JSON = 64 * 1024
 MAX_PDF = 10 * 1024 * 1024
@@ -160,18 +162,30 @@ def _request_token(request):
     return (cookie, True) if cookie else (None, False)
 
 
-def _current_user(request):
+UNAVAILABLE = ApiError(503, "unavailable", "The service cannot reach its database. Try again shortly.")
+
+
+def _current_user(request, stage="aal2"):
+    """The signed-in user. stage 'aal2' (every normal route) accepts only a fully signed-in session; stage 'setup'
+    (second-factor setup routes) accepts only the short session given to a user who has no second factor yet."""
     token, from_cookie = _request_token(request)
     if not token or len(token) > 128:
         raise ApiError(401, "unauthenticated", "Sign in first.")
     if from_cookie and request.method not in ("GET", "HEAD") and not request.headers.get(CSRF_HEADER):
         raise ApiError(403, "csrf", f"Changes signed by cookie must send the {CSRF_HEADER} header.")
     try:
-        uid = db.session_user(_token_hash(token))
+        found = db.session_state(_token_hash(token))
     except ConnectionError:
-        raise ApiError(503, "unavailable", "The service cannot reach its database. Try again shortly.")
-    if uid is None:
+        raise UNAVAILABLE
+    if found is None:
         raise ApiError(401, "unauthenticated", "Your session has ended. Sign in again.")
+    uid, have, state = found
+    if state == "idle":
+        raise ApiError(401, "idle", "You were away for over an hour. Enter your password to continue.")
+    if have != stage:
+        if have == "setup":
+            raise ApiError(403, "second_factor_setup", "Set up sign-in codes first.")
+        raise ApiError(401, "unauthenticated", "Sign in first.")
     return uid
 
 
@@ -179,7 +193,10 @@ def endpoint(work, auth=True, reader=None):
     """Builds a route handler: authenticate, read the body (async), run the work in a thread, answer JSON."""
     async def handler(request):
         try:
-            uid = await run_in_threadpool(_current_user, request) if auth else None
+            if auth:
+                uid = await run_in_threadpool(_current_user, request, "setup" if auth == "setup" else "aal2")
+            else:
+                uid = None
             payload = await reader(request) if reader else None
             args = [request] + ([uid] if auth else []) + ([payload] if reader else [])
             return await run_in_threadpool(work, *args)
@@ -211,8 +228,47 @@ def register(request, data):
     return ok({"registered": True}, 201)
 
 
+def _session_response(uid, stage, status=201, extra=None):
+    """Creates a session and answers with its token, also set as an HttpOnly cookie."""
+    token = secrets.token_urlsafe(32)
+    try:
+        expires = db.create_session(uid, _token_hash(token), stage)
+    except ConnectionError:
+        raise UNAVAILABLE
+    return _token_response(token, expires, stage, status, extra)
+
+
+def _token_response(token, expires, stage, status=201, extra=None):
+    body = {"token": token, "expires_at": expires, "stage": stage, **(extra or {})}
+    resp = ok(body, status)
+    max_age = SESSION_TTL_S if stage == "aal2" else db.SETUP_TTL_S
+    resp.set_cookie(SESSION_COOKIE, token, max_age=max_age, path="/api/", httponly=True, secure=True, samesite="strict")
+    return resp
+
+
+def _idle_session_of(request, uid):
+    """The hash of the caller's own idle session, if they sent one and it belongs to this user."""
+    token, _ = _request_token(request)
+    if not token or len(token) > 128:
+        return None
+    try:
+        found = db.session_state(_token_hash(token))
+    except ConnectionError:
+        raise UNAVAILABLE
+    return _token_hash(token) if found and found[0] == uid and found[2] == "idle" else None
+
+
 def sign_in(request, data):
+    """Password, then the second factor (NIST AAL2). Answers:
+    - stage 'aal2': signed in. A user who signed in with a recovery code also gets its replacement, shown once.
+    - stage 'setup': the password was right but the account has no second factor yet; the short session it gets can
+      only set one up (POST /second-factor).
+    An idle session (over an hour unused, within its 24 hours) is resumed with the password alone when the request
+    also carries that session's token, as NIST allows at AAL2."""
     username, password = _str(data, "username", 50), _str(data, "password", 200)
+    code = _str(data, "code", 40, required=False)
+    if not mfa.configured():
+        raise ApiError(503, "not_configured", mfa.NOT_CONFIGURED)
     if security.is_locked(username):
         raise ApiError(429, "locked", "Too many attempts. Please wait five minutes.")
     uid = db.login_user(username, password)
@@ -220,18 +276,69 @@ def sign_in(request, data):
         try:
             db.schema_revision()  # a refused sign-in must mean a wrong password, not an unreachable database
         except ConnectionError:
-            raise ApiError(503, "unavailable", "The service cannot reach its database. Try again shortly.")
+            raise UNAVAILABLE
         security.record_failure(username)
         raise ApiError(401, "bad_credentials", "Username or password is incorrect.")
-    security.reset_attempts(username)
-    token = secrets.token_urlsafe(32)
     try:
-        expires = db.create_session(uid, _token_hash(token), SESSION_TTL_S)
+        idle = _idle_session_of(request, uid)
+        if idle:
+            new = secrets.token_urlsafe(32)
+            expires = db.resume_session(idle, _token_hash(new))
+            if expires is not None:
+                security.reset_attempts(username)
+                return _token_response(new, expires, "aal2")
+        if not mfa.enabled(uid):
+            security.reset_attempts(username)
+            return _session_response(uid, "setup")
+        if not code:
+            raise ApiError(401, "code_required", "Enter the 6-digit code from your authenticator app, or a recovery code.")
+        good, replacement = mfa.verify(uid, code)
     except ConnectionError:
-        raise ApiError(503, "unavailable", "The service cannot reach its database. Try again shortly.")
-    resp = ok({"token": token, "expires_at": expires}, 201)
-    resp.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL_S, path="/api/", httponly=True, secure=True, samesite="strict")
-    return resp
+        raise UNAVAILABLE
+    if not good:
+        security.record_failure(username)
+        raise ApiError(401, "bad_code", "That code is not right, or was already used. Try the newest code.")
+    security.reset_attempts(username)
+    extra = {"recovery_code_replacement": replacement} if replacement else None
+    return _session_response(uid, "aal2", extra=extra)
+
+
+def begin_second_factor(request, uid):
+    """Starts setup: returns the authenticator key, once. Only for the short setup session."""
+    try:
+        secret, msg = mfa.begin_setup(uid)
+        name = db.username_of(uid)
+    except ConnectionError:
+        raise UNAVAILABLE
+    if secret is None:
+        raise ApiError(503 if msg == mfa.NOT_CONFIGURED else 409, "not_configured" if msg == mfa.NOT_CONFIGURED else "conflict", msg)
+    return ok({"secret": secret, "secret_grouped": totp.group(secret), "otpauth_url": totp.setup_link(secret, name),
+               "digits": totp.DIGITS, "period_s": totp.STEP_S}, 201)
+
+
+def confirm_second_factor(request, uid, data):
+    """Confirms setup with a first code. Ends the setup session and signs the user in with a new token; the
+    recovery codes in the answer are shown this once and stored only as hashes."""
+    code = _str(data, "code", 10)
+    try:
+        good, msg, codes = mfa.confirm_setup(uid, code)
+    except ConnectionError:
+        raise UNAVAILABLE
+    if not good:
+        raise ApiError(400, "bad_code", msg)
+    token, _ = _request_token(request)
+    try:
+        db.end_session(_token_hash(token))
+    except ConnectionError:
+        raise UNAVAILABLE
+    return _session_response(uid, "aal2", extra={"recovery_codes": codes})
+
+
+def second_factor_status(request, uid):
+    try:
+        return ok(mfa.status(uid))
+    except ConnectionError:
+        raise UNAVAILABLE
 
 
 def sign_out(request, uid):
@@ -437,6 +544,9 @@ ROUTES = [
     Route("/users", endpoint(register, auth=False, reader=read_json), methods=["POST"]),
     Route("/sessions", endpoint(sign_in, auth=False, reader=read_json), methods=["POST"]),
     Route("/sessions/current", endpoint(sign_out), methods=["DELETE"]),
+    Route("/second-factor", endpoint(second_factor_status), methods=["GET"]),
+    Route("/second-factor", endpoint(begin_second_factor, auth="setup"), methods=["POST"]),
+    Route("/second-factor/confirm", endpoint(confirm_second_factor, auth="setup", reader=read_json), methods=["POST"]),
     Route("/transactions", endpoint(transactions), methods=["GET"]),
     Route("/transactions/{tx_id}", endpoint(relabel, reader=read_json), methods=["PATCH"]),
     Route("/summary", endpoint(summary), methods=["GET"]),

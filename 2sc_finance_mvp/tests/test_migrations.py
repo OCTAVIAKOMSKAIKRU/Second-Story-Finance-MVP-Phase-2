@@ -19,8 +19,11 @@ def test_offline_sql_creates_every_table_and_drops_nothing():
     with redirect_stdout(out):
         command.upgrade(cfg(), "head", sql=True)
     sql = out.getvalue()
-    for t in ("users", "user_sessions", "documents", "transactions", "user_rules", "consent_log", "login_attempts", "receipts"):
+    for t in ("users", "user_sessions", "documents", "transactions", "user_rules", "consent_log", "login_attempts", "receipts",
+              "recovery_codes"):
         assert f"CREATE TABLE IF NOT EXISTS {t} (" in sql
+    for col in ("totp_secret_enc", "totp_enabled_at", "totp_last_step", "stage"):
+        assert f"ADD COLUMN {col} " in sql
     import re
     destructive = re.findall(r"^\s*(DROP|TRUNCATE|DELETE|ALTER TABLE \w+ DROP)\b", sql, re.I | re.M)
     assert not destructive, destructive

@@ -11,9 +11,14 @@ if os.getenv("SS_TEST_DB") != "1":
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 sys.path.insert(0, os.path.dirname(__file__))
 
+from cryptography.fernet import Fernet
+
+os.environ.setdefault("SS_TOTP_KEY", Fernet.generate_key().decode())   # a throwaway key for the test database only
+
 from asgi_client import as_json, call, multipart
 from api import app as api_app
 from database import db_manager as db
+from logic import totp
 
 api = api_app.api
 FAKE_PDF = b"%PDF-1.4 synthetic test bytes"
@@ -36,7 +41,8 @@ def _upgrade():
 def clean_db():
     _upgrade()
     conn = db.get_db_connection(); c = conn.cursor()
-    for t in ("transactions", "documents", "user_sessions", "user_rules", "consent_log", "login_attempts", "receipts", "users"):
+    for t in ("transactions", "documents", "user_sessions", "user_rules", "consent_log", "login_attempts", "receipts",
+              "recovery_codes", "users"):
         c.execute(f"DELETE FROM {t}")
     conn.commit(); conn.close()
 
@@ -46,11 +52,54 @@ def synthetic_reader(monkeypatch):
     monkeypatch.setattr(api_app, "parse_absa_robust", lambda data: [dict(r) for r in SYNTHETIC])
 
 
-def _user(name):
+class Clock:
+    """Moves the authenticator's 30-second step by hand, so each test code is fresh and replays can be tested."""
+    step = 60_000_000
+
+    @classmethod
+    def next(cls):
+        cls.step += 5
+        return cls.step
+
+
+@pytest.fixture(autouse=True)
+def fixed_clock(monkeypatch):
+    monkeypatch.setattr(totp, "current_step", lambda now=None: Clock.step)
+
+
+SECRETS = {}
+
+
+def _enrol(name):
+    """Register, sign in (setup session), set up codes. Returns (headers, recovery codes)."""
     call(api, "POST", "/users", **as_json({"username": name, "password": f"{name}-password"}))
     r = call(api, "POST", "/sessions", **as_json({"username": name, "password": f"{name}-password"}))
+    assert r.status == 201 and r.json()["stage"] == "setup", r.body
+    setup = {"authorization": f"Bearer {r.json()['token']}"}
+    r = call(api, "POST", "/second-factor", headers=setup)
     assert r.status == 201, r.body
-    return {"authorization": f"Bearer {r.json()['token']}"}
+    SECRETS[name] = r.json()["secret"]
+    Clock.next()
+    r = call(api, "POST", "/second-factor/confirm", **_with(setup, {"code": totp.code_at(SECRETS[name], Clock.step)}))
+    assert r.status == 201 and r.json()["stage"] == "aal2", r.body
+    assert call(api, "GET", "/transactions", headers=setup).status == 401   # the setup token is ended
+    return {"authorization": f"Bearer {r.json()['token']}"}, r.json()["recovery_codes"]
+
+
+def _with(headers, data):
+    body = as_json(data)
+    return {"body": body["body"], "headers": {**body["headers"], **headers}}
+
+
+def _user(name):
+    return _enrol(name)[0]
+
+
+def _sign_in(name, code=None, headers=None, password=None):
+    data = {"username": name, "password": password or f"{name}-password"}
+    if code is not None:
+        data["code"] = code
+    return call(api, "POST", "/sessions", **_with(headers or {}, data))
 
 
 def _sql(q, *p):
@@ -88,6 +137,86 @@ def test_sessions_store_only_a_hash_and_end_on_sign_out():
     assert call(api, "GET", "/transactions", headers=h).status == 401
 
 
+def test_second_factor_setup_session_can_do_nothing_else():
+    call(api, "POST", "/users", **as_json({"username": "setup_t", "password": "setup_t-password"}))
+    r = _sign_in("setup_t")
+    setup = {"authorization": f"Bearer {r.json()['token']}"}
+    assert r.json()["stage"] == "setup"
+    r = call(api, "GET", "/transactions", headers=setup)
+    assert r.status == 403 and r.json()["error"]["code"] == "second_factor_setup"
+    assert call(api, "POST", "/second-factor", headers=setup).status == 201
+    assert call(api, "POST", "/second-factor/confirm", **_with(setup, {"code": "000000"})).status == 400
+    stored = _sql("SELECT totp_secret_enc FROM users WHERE username = 'setup_t'")[0][0]
+    assert stored and not stored.isupper()   # stored encrypted, not as the base32 key
+
+
+def test_sign_in_needs_a_fresh_code_once_set_up():
+    h, _ = _enrol("aal2_t")
+    r = _sign_in("aal2_t")
+    assert r.status == 401 and r.json()["error"]["code"] == "code_required"
+    r = _sign_in("aal2_t", "123456")
+    assert r.status == 401 and r.json()["error"]["code"] == "bad_code"
+    code = totp.code_at(SECRETS["aal2_t"], Clock.step)        # the code used at setup: already spent
+    assert _sign_in("aal2_t", code).json()["error"]["code"] == "bad_code"
+    code = totp.code_at(SECRETS["aal2_t"], Clock.next())
+    r = _sign_in("aal2_t", code)
+    assert r.status == 201 and r.json()["stage"] == "aal2"
+    assert _sign_in("aal2_t", code).json()["error"]["code"] == "bad_code"   # a code works once
+    assert call(api, "GET", "/second-factor", headers=h).json() == {"enabled": True, "recovery_left": 8}
+
+
+def test_wrong_codes_count_toward_the_lockout():
+    _enrol("codelock_t")
+    for _ in range(5):
+        _sign_in("codelock_t", "000000")
+    assert _sign_in("codelock_t", totp.code_at(SECRETS["codelock_t"], Clock.next())).status == 429
+
+
+def test_recovery_codes_work_once_and_are_replaced():
+    _, codes = _enrol("recover_t")
+    assert len(codes) == 8 and len(set(codes)) == 8
+    assert all(c not in str(_sql("SELECT code_hash FROM recovery_codes")) for c in codes)
+    r = _sign_in("recover_t", codes[0].lower())
+    assert r.status == 201, r.body
+    new = r.json()["recovery_code_replacement"]
+    assert new and new not in codes
+    assert _sign_in("recover_t", codes[0]).status == 401
+    assert _sign_in("recover_t", new).status == 201
+
+
+def test_sessions_slide_for_an_hour_and_end_after_24_hours():
+    h, _ = _enrol("idle_t")
+    th = api_app._token_hash(h["authorization"].split()[1])
+    left = _sql("SELECT TIMESTAMPDIFF(SECOND, NOW(), expires_at) FROM user_sessions WHERE session_id = %s", th)[0][0]
+    assert 3500 < left <= 3600
+    _sql("UPDATE user_sessions SET expires_at = NOW() + INTERVAL 60 SECOND WHERE session_id = %s", th)
+    assert call(api, "GET", "/rules", headers=h).status == 200       # use moves the hour forward
+    left = _sql("SELECT TIMESTAMPDIFF(SECOND, NOW(), expires_at) FROM user_sessions WHERE session_id = %s", th)[0][0]
+    assert left > 3500
+    # idle: refused, then resumed with the password alone (no code) because the old token comes with it
+    _sql("UPDATE user_sessions SET expires_at = NOW() - INTERVAL 1 SECOND WHERE session_id = %s", th)
+    r = call(api, "GET", "/rules", headers=h)
+    assert r.status == 401 and r.json()["error"]["code"] == "idle"
+    assert _sign_in("idle_t", password="wrong-password", headers=h).status == 401
+    r = _sign_in("idle_t", headers=h)
+    assert r.status == 201 and r.json()["stage"] == "aal2", r.body
+    h2 = {"authorization": f"Bearer {r.json()['token']}"}
+    assert call(api, "GET", "/rules", headers=h2).status == 200
+    assert call(api, "GET", "/rules", headers=h).status == 401        # the old token is ended
+    # past 24 hours from the first sign-in, nothing resumes: password and code again
+    _sql("UPDATE user_sessions SET created_at = NOW() - INTERVAL 25 HOUR WHERE user_id = "
+         "(SELECT user_id FROM users WHERE username = 'idle_t')")
+    assert call(api, "GET", "/rules", headers=h2).status == 401
+    r = _sign_in("idle_t", headers=h2)
+    assert r.status == 401 and r.json()["error"]["code"] == "code_required"
+
+
+def test_older_password_only_sessions_are_refused():
+    h = _user("legacy_t")
+    _sql("UPDATE user_sessions SET stage = 'password' WHERE session_id = %s", api_app._token_hash(h["authorization"].split()[1]))
+    assert call(api, "GET", "/rules", headers=h).status == 401
+
+
 def test_expired_sessions_are_refused():
     h = _user("expiry_t")
     _sql("UPDATE user_sessions SET expires_at = NOW() - INTERVAL 1 SECOND WHERE session_id = %s",
@@ -96,13 +225,13 @@ def test_expired_sessions_are_refused():
 
 
 def test_sign_in_lockout_and_cookie():
-    call(api, "POST", "/users", **as_json({"username": "lock_t", "password": "lock_t-password"}))
+    _enrol("lock_t")
     for _ in range(5):
         assert call(api, "POST", "/sessions", **as_json({"username": "lock_t", "password": "wrong-password"})).status == 401
     r = call(api, "POST", "/sessions", **as_json({"username": "lock_t", "password": "lock_t-password"}))
     assert r.status == 429
     _sql("DELETE FROM login_attempts")
-    r = call(api, "POST", "/sessions", **as_json({"username": "lock_t", "password": "lock_t-password"}))
+    r = _sign_in("lock_t", totp.code_at(SECRETS["lock_t"], Clock.next()))
     cookie = r.headers["set-cookie"][0]
     assert r.status == 201 and all(f in cookie for f in ("HttpOnly", "Secure", "SameSite=strict", "Path=/api/"))
     token = r.json()["token"]

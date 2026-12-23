@@ -73,7 +73,7 @@ def get_db_connection():
 
 # The schema is owned by Alembic (alembic.ini, migrations/). The app never changes it; it only checks the version.
 # Must equal the newest migration's revision (tests/test_migrations.py checks it).
-SCHEMA_REVISION = "0001_baseline"
+SCHEMA_REVISION = "0002_second_factor"
 UPGRADE_HELP = "From the 2sc_finance_mvp folder run: alembic upgrade head (back up the database first)."
 
 def schema_revision():
@@ -416,10 +416,30 @@ def add_failed_login(username):
 def clear_failed_logins(username):
     _attempts_write("DELETE FROM login_attempts WHERE key_hash = %s", (_attempt_key(username),))
 
+def username_of(user_id):
+    """The username for a user_id (for the authenticator app's account label). Raises ConnectionError if offline."""
+    conn = get_db_connection()
+    if conn is None:
+        raise ConnectionError("database unreachable")
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT username FROM users WHERE user_id = %s", (int(user_id),))
+        row = cursor.fetchone()
+        return row[0] if row else ""
+    finally:
+        conn.close()
+
 # --- API SESSIONS (user_sessions) ---
 # The API's sign-in tokens. Only a SHA-256 of each token is stored, so a copy of the table cannot sign anyone in.
-# Expiry uses the database clock. IP address and user agent are left empty: they are personal data the app does
-# not need. These raise ConnectionError when the database is unreachable, so the API can answer 503, not 401.
+# Times use the database clock. IP address and user agent are left empty: personal data the app does not need.
+# These raise ConnectionError when the database is unreachable, so the API can answer 503, not 401.
+#
+# Limits follow NIST SP 800-63B-4 at AAL2 (password plus a second factor): a session ends 24 hours after sign-in
+# whatever happens, and after 1 hour without use. Within the 24 hours, an idle session may be resumed with the
+# password alone (NIST allows this at AAL2), which issues a new token. Stages: 'aal2' is a signed-in session;
+# 'setup' is a short session that may only set up the second factor; 'password' is the column default, so sessions
+# from before the second factor existed are never accepted.
+SESSION_MAX_S, SESSION_IDLE_S, SETUP_TTL_S = 24 * 3600, 3600, 600
 
 def _session_conn():
     conn = get_db_connection()
@@ -427,30 +447,71 @@ def _session_conn():
         raise ConnectionError("database unreachable")
     return conn
 
-def create_session(user_id, token_hash, ttl_s):
+def create_session(user_id, token_hash, stage="aal2"):
     """Stores a new session; returns its expiry (database time)."""
+    if stage not in ("aal2", "setup"):
+        raise ValueError("unknown session stage")
+    ttl = SESSION_IDLE_S if stage == "aal2" else SETUP_TTL_S
     conn = _session_conn()
     try:
         cursor = conn.cursor()
-        cursor.execute("INSERT INTO user_sessions (session_id, user_id, expires_at) VALUES (%s, %s, NOW() + INTERVAL %s SECOND)",
-                       (token_hash, int(user_id), int(ttl_s)))
-        # keep the table small: expired and signed-out sessions are never needed again
-        cursor.execute("DELETE FROM user_sessions WHERE (expires_at < NOW() OR is_active = FALSE) LIMIT 1000")
+        cursor.execute("INSERT INTO user_sessions (session_id, user_id, stage, expires_at) "
+                       "VALUES (%s, %s, %s, NOW() + INTERVAL %s SECOND)", (token_hash, int(user_id), stage, int(ttl)))
+        # keep the table small: nothing older than the 24-hour cap, and nothing signed out, is ever needed again
+        cursor.execute("DELETE FROM user_sessions WHERE (created_at < NOW() - INTERVAL %s SECOND OR is_active = FALSE) "
+                       "LIMIT 1000", (SESSION_MAX_S,))
         conn.commit()
         cursor.execute("SELECT expires_at FROM user_sessions WHERE session_id = %s", (token_hash,))
         return cursor.fetchone()[0]
     finally:
         conn.close()
 
-def session_user(token_hash):
-    """The user_id of an active, unexpired session, or None."""
+def session_state(token_hash):
+    """(user_id, stage, state) for an active session, or None. state is 'active', or 'idle' for a signed-in session
+    past its hour of inactivity but within its 24 hours (it can be resumed with the password). Using an active
+    signed-in session moves its inactivity limit forward, never past the 24-hour cap."""
     conn = _session_conn()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT user_id FROM user_sessions WHERE session_id = %s AND is_active = TRUE AND expires_at > NOW()",
-                       (token_hash,))
+        cursor.execute("SELECT user_id, stage, expires_at > NOW(), created_at > NOW() - INTERVAL %s SECOND "
+                       "FROM user_sessions WHERE session_id = %s AND is_active = TRUE", (SESSION_MAX_S, token_hash))
         row = cursor.fetchone()
-        return int(row[0]) if row else None
+        if not row:
+            return None
+        uid, stage, live, within_max = int(row[0]), row[1], bool(row[2]), bool(row[3])
+        if stage == "setup":
+            return (uid, stage, "active") if live else None
+        if stage != "aal2" or not within_max:
+            return None
+        if not live:
+            return uid, stage, "idle"
+        # slide the inactivity limit, writing at most once every five minutes per session
+        cursor.execute("UPDATE user_sessions SET expires_at = LEAST(created_at + INTERVAL %s SECOND, NOW() + INTERVAL %s SECOND) "
+                       "WHERE session_id = %s AND expires_at < NOW() + INTERVAL %s SECOND",
+                       (SESSION_MAX_S, SESSION_IDLE_S, token_hash, SESSION_IDLE_S - 300))
+        conn.commit()
+        return uid, stage, "active"
+    finally:
+        conn.close()
+
+def resume_session(old_hash, new_hash):
+    """Replaces an idle signed-in session (after the password was checked again) with a new token that keeps the
+    original 24-hour cap. Returns the new expiry, or None if the old session cannot be resumed."""
+    conn = _session_conn()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("INSERT INTO user_sessions (session_id, user_id, stage, created_at, expires_at) "
+                       "SELECT %s, user_id, 'aal2', created_at, LEAST(created_at + INTERVAL %s SECOND, NOW() + INTERVAL %s SECOND) "
+                       "FROM user_sessions WHERE session_id = %s AND is_active = TRUE AND stage = 'aal2' "
+                       "AND created_at > NOW() - INTERVAL %s SECOND",
+                       (new_hash, SESSION_MAX_S, SESSION_IDLE_S, old_hash, SESSION_MAX_S))
+        if cursor.rowcount != 1:
+            conn.rollback()
+            return None
+        cursor.execute("UPDATE user_sessions SET is_active = FALSE WHERE session_id = %s", (old_hash,))
+        conn.commit()
+        cursor.execute("SELECT expires_at FROM user_sessions WHERE session_id = %s", (new_hash,))
+        return cursor.fetchone()[0]
     finally:
         conn.close()
 
