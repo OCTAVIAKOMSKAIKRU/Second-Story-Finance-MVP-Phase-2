@@ -48,7 +48,7 @@ def boot():
          NOT_CONFIGURED="Sign-in codes are not configured on this server.",
          begin_setup=lambda uid: ("JBSWY3DPEHPK3PXP", "Started."),
          confirm_setup=lambda uid, c: (True, "on", ["AAAA-BBBB-CCCC-DDDD-EEEE"]) if c == "123456" else (False, "That code is not right.", []),
-         verify=lambda uid, c: (c == "123456", None))
+         verify=lambda uid, c: (c == "123456", None), why_refused=lambda uid, c: "wrong_code")
     stub("database.ingest", save_statement=lambda *a: dict(doc_id=1, inserted=0, already_in_ledger=0), describe_failure=lambda e: type(e).__name__); stub("database.receipts", match_receipt=lambda *a: (True, "ok"))
 
 def signed_in(at, age_s=0, idle_s=0, locked=True):

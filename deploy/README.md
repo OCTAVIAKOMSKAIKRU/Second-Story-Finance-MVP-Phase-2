@@ -315,6 +315,12 @@ descriptions). Every row should show 0 violations: unique usernames and passkeys
 statement of the same account, every receipt match within one account, no rows without an owner, and unused
 recovery codes only on accounts with a lock. Run it after each migration and before each release.
 
+Onboarding funnel: `deploy/funnel.sql` is read-only and returns counts only, the same way. For accounts created in the
+last 90 days it counts how many reached each step (account, lock started, lock on, first statement, income
+confirmed, a second statement on a later day, a receipt matched), then how many are stuck right now (lock setup
+never confirmed, lock on but no statement, statements but no income). It reads what the database already holds, so
+it covers every account whatever its analytics consent. Below about 20 accounts a row is an anecdote, not a rate.
+
 ## Rollback and undo
 
 Rollback: send traffic back to the previous revision (Cloud Run → Revisions → Manage traffic). A schema migration is

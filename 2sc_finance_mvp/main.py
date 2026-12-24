@@ -156,9 +156,22 @@ def password_step(u, p):
     if not uid_: record_failure(u); st.error("Invalid username or password")
     return uid_
 
+REFUSED = {
+    "already_used": "That code was just used. Wait for the next one in your authenticator app, then enter it once.",
+    "wrong_code": "That code is not right. Use the newest code from the entry for this account in your authenticator "
+                  "app (it shows the username), or one of your recovery codes.",
+    "clock_off": "That code belongs to a different time. Set your phone and this computer to set the time "
+                 "automatically, then try the newest code.",
+    "no_lock": "This account has no code lock yet. Go back and sign in again to add one.",
+    "key_unreadable": "Sign-in codes cannot be checked on this server right now (its key has changed). Use a "
+                      "recovery code, or contact support.",
+    "not_configured": "Sign-in codes are not configured on this server. Contact support.",
+    "recovery_not_found": "That recovery code is not right, or was already used.",
+}
+
 def code_step():
     """Second factor for an account that has one: an authenticator code or a recovery code."""
-    brand_header("One more step.", "Enter the 6-digit code from your authenticator app, or one of your recovery codes.")
+    brand_header("One more step.", "Enter the 6-digit code from your authenticator app, or one of your recovery codes.", narrow=True)
     with st.form("code"):
         c = st.text_input("Code", max_chars=24, autocomplete="one-time-code")
         go = st.form_submit_button("Continue", type="primary")
@@ -167,7 +180,11 @@ def code_step():
         name = st.session_state.pending_name
         if is_locked(name): st.error("Too many attempts. Please wait five minutes."); return
         good, replacement = mfa.verify(st.session_state.pending_uid, c)
-        if not good: record_failure(name); st.error("That code is not right, or was already used. Try the newest code."); return
+        if not good:
+            record_failure(name)
+            why = mfa.why_refused(st.session_state.pending_uid, c)
+            logging.getLogger("ss.finance").warning("sign-in code refused: reason=%s", why)
+            st.error(REFUSED.get(why, REFUSED["wrong_code"])); return
         reset_attempts(name)
         signed_in(st.session_state.pending_uid, name, locked=True)
         if replacement: st.session_state.show_codes = [replacement]
@@ -175,7 +192,7 @@ def code_step():
 
 def setup_step():
     """Adding the second lock: an authenticator app. Its key is shown once, then confirmed with a first code."""
-    brand_header(LOCK_LINE, "Add a code from an authenticator app on your phone. It works offline and uses no data.")
+    brand_header(LOCK_LINE, "Add a code from an authenticator app on your phone. It works offline and uses no data.", narrow=True)
     uid_ = st.session_state.user_id or st.session_state.pending_uid
     name = st.session_state.username or st.session_state.pending_name
     if mfa.status(uid_)["authenticator"]:   # finished meanwhile (another tab, a double submit): never show a live key
@@ -221,14 +238,14 @@ def show_codes():
     """Recovery codes, shown once: they are stored only as hashes and cannot be shown again."""
     codes = st.session_state.show_codes
     brand_header("Save your recovery codes.", "Each one signs you in once if you lose this device. "
-                 "Write them down or keep them somewhere safe: they will not be shown again.")
+                 "Write them down or keep them somewhere safe: they will not be shown again.", narrow=True)
     st.code("\n".join(codes), language=None)
     if st.button("I have saved them", type="primary"): st.session_state.show_codes = None; st.rerun()
 
 def idle_step():
     """Away for over an hour but within the 24 hours: the password alone resumes, as NIST allows at AAL2."""
     name = st.session_state.username
-    brand_header("Welcome back.", f"You were away for over an hour. Enter the password for {name} to continue.")
+    brand_header("Welcome back.", f"You were away for over an hour. Enter the password for {name} to continue.", narrow=True)
     with st.form("resume"):
         p = st.text_input("Password", type="password")
         go = st.form_submit_button("Continue", type="primary")
@@ -251,11 +268,11 @@ if st.session_state.user_id:   # session limits, checked on every interaction
 
 if not st.session_state.user_id:
     if not mfa.configured():
-        brand_header("Sign-in is unavailable.", "")
+        brand_header("Sign-in is unavailable.", "", narrow=True)
         st.error(mfa.NOT_CONFIGURED); st.stop()
     if st.session_state.auth_stage == "code": code_step(); st.stop()
     if st.session_state.auth_stage == "lock": setup_step(); st.stop()
-    brand_header('See where your money <em class="ss">actually goes.</em>', "Your statements, checked line by line, in one private place.")
+    brand_header('See where your money <em class="ss">actually goes.</em>', "Your statements, checked line by line, in one private place.", narrow=True)
     tab_l, tab_r = st.tabs(["Login", "Register"])
     with tab_l:
         with st.form("login"):

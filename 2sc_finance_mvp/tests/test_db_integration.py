@@ -105,6 +105,23 @@ def test_setup_keeps_the_key_already_scanned(users):
     k3, msg = mfa.begin_setup(uid)
     assert k3 is None and "already set up" in msg
 
+def test_a_used_code_is_told_apart_from_a_wrong_one(users):
+    from database import second_factor as mfa
+    from logic import totp
+    db.register_user("used_a", "used-a-password"); uid = db.login_user("used_a", "used-a-password")
+    k, _ = mfa.begin_setup(uid)
+    code = totp.code_at(k, totp.current_step())
+    assert mfa.confirm_setup(uid, code)[0]
+    assert mfa.verify(uid, code) == (False, None)            # the same window again: refused
+    assert mfa.why_refused(uid, code) == "already_used"       # and the app can say why
+    wrong = next(x for x in ("000000", "111111", "222222") if all(totp.code_at(k, s) != x
+                 for s in range(totp.current_step() - 121, totp.current_step() + 122)))
+    assert mfa.why_refused(uid, wrong) == "wrong_code"
+    off = totp.code_at(k, totp.current_step() + 20)            # ten minutes ahead: a phone clock that is off
+    if all(totp.code_at(k, s) != off for s in range(totp.current_step() - 1, totp.current_step() + 2)):
+        assert mfa.why_refused(uid, off) == "clock_off"
+    assert mfa.why_refused(uid, "ABCD-EFGH-JKLM-NPQR-STUV") == "recovery_not_found"
+
 def test_credentials_are_validated(users):
     assert db.register_user("x" * 60, "long-enough-pw")[0] is False
     assert db.register_user("ok_name", "short")[0] is False

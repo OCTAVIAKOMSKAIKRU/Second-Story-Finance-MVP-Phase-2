@@ -232,5 +232,39 @@ def verify(user_id, code):
         conn.close()
 
 
+def why_refused(user_id, code):
+    """Read-only, after verify() refused a code: the reason, for a precise message and one log line (no code, key or
+    username). One of: 'already_used', 'wrong_code', 'clock_off', 'no_lock', 'key_unreadable', 'not_configured',
+    'recovery_not_found'."""
+    cipher = _cipher()
+    if cipher is None:
+        return "not_configured"
+    entered = (code or "").strip().upper().replace("-", "").replace(" ", "")
+    if not entered.isdigit():
+        return "recovery_not_found"
+    conn = _conn()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT totp_secret_enc IS NOT NULL, totp_enabled_at IS NOT NULL FROM users WHERE user_id = %s", (user_id,))
+        row = c.fetchone()
+        if not row or not row[1]:
+            return "no_lock"
+        secret, _, last = _secret(c, user_id, cipher)
+        if secret is None:
+            return "key_unreadable"
+        step = totp.matching_step(secret, entered)
+        if step is not None:
+            return "already_used" if last is not None and step <= last else "wrong_code"
+        now = totp.current_step()
+        near = any(totp.code_at(secret, s) == entered for s in range(now - 120, now + 121))   # within an hour
+        return "clock_off" if near else "wrong_code"
+    finally:
+        conn.close()
+
+
+def code_already_used(user_id, code):
+    return why_refused(user_id, code) == "already_used"
+
+
 def enabled(user_id):
     return status(user_id)["enabled"]
