@@ -134,6 +134,9 @@ def _sign_in(phone, **kw):
 
 def test_a_first_passkey_is_the_lock_and_signs_in_alone():
     h = _basic("pk_first")
+    cur = call(api, "GET", "/sessions/current", headers=h).json()
+    assert cur == {"username": "pk_first", "stage": "basic", "lock_required_now": False,
+                   "lock": {"enabled": False, "authenticator": False, "passkeys": 0, "recovery_left": 0}}
     phone = Phone()
     r = call(api, "POST", "/passkeys/options", headers=h)
     pk = r.json()["publicKey"]
@@ -147,6 +150,8 @@ def test_a_first_passkey_is_the_lock_and_signs_in_alone():
     assert call(api, "GET", "/transactions", headers=h).status == 401   # the password-only session ended
     new = {"authorization": f"Bearer {r.json()['token']}"}
     assert call(api, "GET", "/transactions", headers=new).status == 200
+    cur = call(api, "GET", "/sessions/current", headers=new).json()
+    assert cur["username"] == "pk_first" and cur["stage"] == "aal2" and cur["lock"]["passkeys"] == 1
     st = call(api, "GET", "/second-factor", headers=new).json()
     assert st == {"enabled": True, "authenticator": False, "passkeys": 1, "recovery_left": 8}
 

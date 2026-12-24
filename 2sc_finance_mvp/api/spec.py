@@ -87,7 +87,10 @@ SPEC = {
                        op_id="listPasskeys")},
         "/passkeys/{passkey_id}": {"delete": _op("Remove a passkey (refused with 409 last_lock if it is the only lock)",
                                                  _NONE, params=_path_id("passkey_id"), op_id="removePasskey")},
-        "/sessions/current": {"delete": _op("Sign out this session", _NONE, op_id="signOut")},
+        "/sessions/current": {
+            "get": _op("Who is signed in: username, session stage (basic or aal2), the account's locks, and whether "
+                       "the lock is needed now. No bank data", {"200": _OK()}, op_id="currentSession"),
+            "delete": _op("Sign out this session", _NONE, op_id="signOut")},
         "/transactions": {"get": _op("The ledger, newest first", {"200": _OK()}, op_id="listTransactions")},
         "/transactions/{tx_id}": {"patch": _op("Relabel one line", {"200": _OK()}, params=_path_id("tx_id"), op_id="relabelTransaction",
                                                body=_JSON({"category": _TEXT}, ["category"]))},

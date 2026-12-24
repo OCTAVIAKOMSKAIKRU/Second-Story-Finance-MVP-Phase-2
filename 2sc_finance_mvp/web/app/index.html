@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en-ZA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#333B30">
+<meta name="referrer" content="no-referrer">
+<title>Second Story Finance</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <img src="logo.svg" alt="The Second Story" class="logo" width="62" height="56">
+  <p class="eyebrow">Second Story Finance · prototype</p>
+</header>
+
+<main id="main" tabindex="-1">
+  <p id="alert" class="alert" role="alert" hidden></p>
+  <p id="note" class="note" role="status" hidden></p>
+
+  <!-- Loading: shown until the app knows whether you are signed in -->
+  <section data-view="loading">
+    <p class="muted">Opening…</p>
+  </section>
+
+  <!-- Welcome / sign in -->
+  <section data-view="welcome" hidden>
+    <h1>Every line, checked <em>before it counts.</em></h1>
+    <p class="lead">See what you really earn, spend and save, from your own bank statements.</p>
+    <button type="button" class="btn primary" data-action="passkey-sign-in" data-needs-passkey>Sign in with fingerprint</button>
+    <p class="hint" data-needs-passkey>Or your face or screen lock: whatever unlocks this phone.</p>
+    <button type="button" class="btn" data-go="password">Sign in with password</button>
+    <p class="switch">New here? <button type="button" class="link" data-go="register">Create an account</button></p>
+  </section>
+
+  <!-- Password sign-in -->
+  <section data-view="password" hidden>
+    <h1>Sign in</h1>
+    <p id="idle-line" class="lead" hidden>You were away for over an hour. Enter your password to carry on.</p>
+    <form data-form="password" novalidate>
+      <label for="pw-user">Username</label>
+      <input id="pw-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="50">
+      <label for="pw-pass">Password</label>
+      <input id="pw-pass" name="password" type="password" autocomplete="current-password" required maxlength="200">
+      <button class="btn primary" type="submit">Sign in</button>
+    </form>
+    <button type="button" class="link" data-go="welcome">Back</button>
+  </section>
+
+  <!-- Second step for an account with a lock -->
+  <section data-view="code" hidden>
+    <h1>One more step</h1>
+    <p class="lead">Your account has a second lock.</p>
+    <button type="button" class="btn primary" data-action="passkey-sign-in" data-needs-passkey>Use fingerprint instead</button>
+    <form data-form="code" novalidate>
+      <label for="code-in">6-digit code from your authenticator app, or a recovery code</label>
+      <input id="code-in" name="code" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="40" placeholder="123456">
+      <button class="btn" type="submit">Continue</button>
+    </form>
+    <button type="button" class="link" data-go="welcome">Back</button>
+  </section>
+
+  <!-- Register -->
+  <section data-view="register" hidden>
+    <h1>Create your account</h1>
+    <p class="lead">No second step yet. We ask for that just before your first statement.</p>
+    <form data-form="register" novalidate>
+      <label for="rg-user">Choose a username</label>
+      <input id="rg-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="50">
+      <label for="rg-pass">Choose a password</label>
+      <input id="rg-pass" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="72">
+      <p class="hint">8 to 72 characters. A short sentence is easy to remember and hard to guess.</p>
+      <button class="btn primary" type="submit">Create account</button>
+    </form>
+    <button type="button" class="link" data-go="welcome">Back</button>
+  </section>
+
+  <!-- The lock: passkey first -->
+  <section data-view="lock" hidden>
+    <h1>Your bank statements deserve a second lock.</h1>
+    <p class="lead">Use your fingerprint, face or screen lock: the same way you unlock this phone. It takes a few seconds and uses almost no data.</p>
+    <button type="button" class="btn primary" data-action="add-passkey" data-needs-passkey>Use fingerprint or screen lock</button>
+    <p class="hint" data-no-passkey hidden>This browser cannot use a passkey. Use an authenticator app instead.</p>
+    <button type="button" class="btn" data-action="start-totp">Use an authenticator app instead</button>
+    <button type="button" class="link" data-action="not-now">Not now</button>
+  </section>
+
+  <!-- The lock: authenticator app (fallback) -->
+  <section data-view="totp" hidden>
+    <h1>Add the code lock</h1>
+    <ol class="steps">
+      <li><strong>Get an authenticator app</strong> on your phone: Google Authenticator, Microsoft Authenticator or similar.</li>
+      <li><strong>Add Second Story to the app.</strong> On the phone that has the app:
+        <a id="totp-link" class="btn" href="#">Add to my authenticator app</a>
+        <span class="hint">On a computer, or if that does nothing: in the app, choose <em>enter a setup key</em>, pick <em>time based</em>, and type this key <strong>into the app</strong>, not below:</span>
+        <code id="totp-key" class="key"></code>
+      </li>
+      <li>
+        <form data-form="totp" novalidate>
+          <label for="totp-in"><strong>Type the 6-digit code</strong> the app now shows</label>
+          <input id="totp-in" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="48" placeholder="123456">
+          <button class="btn primary" type="submit">Turn on the lock</button>
+        </form>
+      </li>
+    </ol>
+    <button type="button" class="link" data-go="lock">Back</button>
+  </section>
+
+  <!-- Recovery codes, shown once -->
+  <section data-view="codes" hidden>
+    <h1>Save your recovery codes</h1>
+    <p class="lead">If you lose this phone, each code lets you in once. They are shown only now. Keep them somewhere safe, away from this phone: on paper, or in a password manager.</p>
+    <pre id="codes-list" class="codes"></pre>
+    <button type="button" class="btn" data-action="copy-codes">Copy the codes</button>
+    <button type="button" class="btn primary" data-action="codes-saved">I have saved them</button>
+  </section>
+
+  <!-- Signed in -->
+  <section data-view="home" hidden>
+    <h1>Welcome, <span id="home-name"></span>.</h1>
+    <div id="home-lock" class="card" hidden>
+      <h2>Your bank statements deserve a second lock.</h2>
+      <p>Add it before your first statement. Until then you can look around.</p>
+      <button type="button" class="btn primary" data-go="lock">Add the second lock</button>
+    </div>
+    <div id="home-passkey" class="card" hidden>
+      <h2>Sign in with your fingerprint</h2>
+      <p>Faster than typing a code, and it works offline on the phone.</p>
+      <button type="button" class="btn primary" data-action="add-passkey">Add fingerprint sign-in</button>
+    </div>
+    <div class="card">
+      <h2>Statements</h2>
+      <p>Checking statements line by line arrives in this app in the next step. Until then, use the full app.</p>
+      <a class="btn" href="/">Open the full app</a>
+    </div>
+    <button type="button" class="link" data-action="sign-out">Sign out</button>
+  </section>
+</main>
+</body>
+</html>

@@ -21,17 +21,25 @@ def call(app, method, path, body=b"", headers=None, query="", length=True):
              "server": ("testserver", 443), "client": ("127.0.0.1", 50000)}
     sent, out = False, []
 
-    async def receive():
-        nonlocal sent
-        if sent:
-            return {"type": "http.disconnect"}
-        sent = True
-        return {"type": "http.request", "body": body, "more_body": False}
+    async def run():
+        done = asyncio.Event()   # a browser disconnects only after the whole response arrived
 
-    async def send(msg):
-        out.append(msg)
+        async def receive():
+            nonlocal sent
+            if sent:
+                await done.wait()
+                return {"type": "http.disconnect"}
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
 
-    asyncio.run(app(scope, receive, send))
+        async def send(msg):
+            out.append(msg)
+            if msg["type"] == "http.response.body" and not msg.get("more_body"):
+                done.set()
+
+        await app(scope, receive, send)
+
+    asyncio.run(run())
     start = next(m for m in out if m["type"] == "http.response.start")
     headers_out = {}
     for k, v in start.get("headers", []):

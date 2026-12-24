@@ -89,7 +89,19 @@ photos also needs the Tesseract program; without it the app asks for the amount 
 Measured on a phone profile with an empty cache: the first visit downloads about 1.2 MB (it was 3.2 MB before
 `serve.py` compressed Streamlit's files), and a repeat visit about 1 KB plus the live connection, because those files
 are cached for a year. The app still needs a connection for every action; offline use with queued changes is the
-planned web app (option B), which will use the API below. The web app is not built yet.
+planned web app (option B), which will use the API below.
+
+The phone web app is at `/app` (`webapp.py`, files in `web/app/`). It is being built in steps; so far it covers
+registering, signing in and the second lock:
+
+- sign-in with a fingerprint, face or screen lock (a passkey), with no username to type;
+- password sign-in, then a code or a recovery code;
+- adding the lock, passkey first, with the authenticator app as the fallback.
+
+Statements come next; until then it links to the full app. It is plain HTML, CSS and JavaScript with system fonts,
+and its first visit downloads about 13 KB (measured: 12.7 KB compressed, logo included). It talks only to the API on
+the same address and keeps no token: the session is the API's HttpOnly cookie. Its Content-Security-Policy allows
+only its own files.
 
 ## API
 
