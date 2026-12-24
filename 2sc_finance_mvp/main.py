@@ -178,6 +178,11 @@ def setup_step():
     brand_header(LOCK_LINE, "Add a code from an authenticator app on your phone. It works offline and uses no data.")
     uid_ = st.session_state.user_id or st.session_state.pending_uid
     name = st.session_state.username or st.session_state.pending_name
+    if mfa.status(uid_)["authenticator"]:   # finished meanwhile (another tab, a double submit): never show a live key
+        st.session_state.update(user_id=None, locking=False, setup_secret=None, auth_stage="code", pending_uid=uid_,
+                                pending_name=name, flash="The lock is already on for this account. "
+                                                         "Enter the newest code from your authenticator app.")
+        st.rerun()
     if not st.session_state.setup_secret:
         secret, msg = mfa.begin_setup(uid_)
         if not secret: st.error(msg); return
@@ -206,6 +211,7 @@ def setup_step():
             st.error("That looks like the setup key. Type the key into your authenticator app, "
                      "then enter the 6-digit code the app shows."); return
         good, msg, codes = mfa.confirm_setup(uid_, entered)
+        if not good and "already set up" in msg: st.rerun()   # the check at the top moves on to the code step
         if not good: st.error(msg); return
         signed_in(uid_, name, locked=True)
         st.session_state.show_codes = codes

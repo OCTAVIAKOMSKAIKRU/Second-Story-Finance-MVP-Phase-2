@@ -44,6 +44,7 @@ def boot():
          failed_logins=lambda *a: 0, add_failed_login=lambda *a: None, clear_failed_logins=lambda *a: None,
          SESSION_MAX_S=24 * 3600, SESSION_IDLE_S=3600, has_bank_data=lambda uid: MFA["data"])
     stub("database.second_factor", configured=lambda: MFA["configured"], enabled=lambda uid: MFA["enabled"],
+         status=lambda uid: {"enabled": MFA["enabled"], "authenticator": MFA["enabled"], "passkeys": 0, "recovery_left": 8},
          NOT_CONFIGURED="Sign-in codes are not configured on this server.",
          begin_setup=lambda uid: ("JBSWY3DPEHPK3PXP", "Started."),
          confirm_setup=lambda uid, c: (True, "on", ["AAAA-BBBB-CCCC-DDDD-EEEE"]) if c == "123456" else (False, "That code is not right.", []),
