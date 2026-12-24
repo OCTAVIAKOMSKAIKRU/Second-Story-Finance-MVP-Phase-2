@@ -71,10 +71,10 @@ SECRETS = {}
 
 
 def _enrol(name):
-    """Register, sign in (setup session), set up codes. Returns (headers, recovery codes)."""
+    """Register, sign in (password-only 'basic' session), add the lock. Returns (headers, recovery codes)."""
     call(api, "POST", "/users", **as_json({"username": name, "password": f"{name}-password"}))
     r = call(api, "POST", "/sessions", **as_json({"username": name, "password": f"{name}-password"}))
-    assert r.status == 201 and r.json()["stage"] == "setup", r.body
+    assert r.status == 201 and r.json()["stage"] == "basic" and r.json()["lock_required_now"] is False, r.body
     setup = {"authorization": f"Bearer {r.json()['token']}"}
     r = call(api, "POST", "/second-factor", headers=setup)
     assert r.status == 201, r.body
@@ -82,7 +82,7 @@ def _enrol(name):
     Clock.next()
     r = call(api, "POST", "/second-factor/confirm", **_with(setup, {"code": totp.code_at(SECRETS[name], Clock.step)}))
     assert r.status == 201 and r.json()["stage"] == "aal2", r.body
-    assert call(api, "GET", "/transactions", headers=setup).status == 401   # the setup token is ended
+    assert call(api, "GET", "/consent", headers=setup).status == 401   # the password-only token is ended
     return {"authorization": f"Bearer {r.json()['token']}"}, r.json()["recovery_codes"]
 
 
@@ -137,17 +137,38 @@ def test_sessions_store_only_a_hash_and_end_on_sign_out():
     assert call(api, "GET", "/transactions", headers=h).status == 401
 
 
-def test_second_factor_setup_session_can_do_nothing_else():
-    call(api, "POST", "/users", **as_json({"username": "setup_t", "password": "setup_t-password"}))
-    r = _sign_in("setup_t")
-    setup = {"authorization": f"Bearer {r.json()['token']}"}
-    assert r.json()["stage"] == "setup"
-    r = call(api, "GET", "/transactions", headers=setup)
-    assert r.status == 403 and r.json()["error"]["code"] == "second_factor_setup"
-    assert call(api, "POST", "/second-factor", headers=setup).status == 201
-    assert call(api, "POST", "/second-factor/confirm", **_with(setup, {"code": "000000"})).status == 400
-    stored = _sql("SELECT totp_secret_enc FROM users WHERE username = 'setup_t'")[0][0]
+def test_password_only_sessions_reach_no_bank_data():
+    """Lock when it matters: without the lock, a session can record consent and set up the lock, nothing else."""
+    call(api, "POST", "/users", **as_json({"username": "basic_t", "password": "basic_t-password"}))
+    r = _sign_in("basic_t")
+    basic = {"authorization": f"Bearer {r.json()['token']}"}
+    assert r.json()["stage"] == "basic" and r.json()["lock_required_now"] is False
+    for method, path in [("GET", "/transactions"), ("GET", "/summary"), ("GET", "/documents"), ("GET", "/rules")]:
+        r = call(api, method, path, headers=basic)
+        assert r.status == 403 and r.json()["error"]["code"] == "lock_required", path
+    up = multipart({"file": ("synthetic.pdf", FAKE_PDF)}, headers=basic)
+    assert call(api, "POST", "/statements/check", **up).json()["error"]["code"] == "lock_required"
+    assert call(api, "POST", "/statements", **up).json()["error"]["code"] == "lock_required"
+    assert call(api, "GET", "/consent", headers=basic).status == 200
+    assert call(api, "PUT", "/consent", **_with(basic, {"granted": False})).status == 200
+    assert call(api, "GET", "/second-factor", headers=basic).json()["enabled"] is False
+    assert call(api, "POST", "/second-factor", headers=basic).status == 201
+    assert call(api, "POST", "/second-factor/confirm", **_with(basic, {"code": "000000"})).status == 400
+    stored = _sql("SELECT totp_secret_enc FROM users WHERE username = 'basic_t'")[0][0]
     assert stored and not stored.isupper()   # stored encrypted, not as the base32 key
+    assert call(api, "DELETE", "/sessions/current", headers=basic).status == 204
+
+
+def test_an_account_with_data_but_no_lock_is_told_to_lock_now():
+    h, _ = _enrol("legacy_data_t")
+    up = multipart({"file": ("synthetic.pdf", FAKE_PDF)}, {"review": json.dumps({"actions": {}, "categories": {}})}, headers=h)
+    assert call(api, "POST", "/statements", **up).status == 201
+    # as if the data was saved before the lock existed
+    _sql("UPDATE users SET totp_enabled_at = NULL WHERE username = 'legacy_data_t'")
+    r = _sign_in("legacy_data_t")
+    assert r.json()["stage"] == "basic" and r.json()["lock_required_now"] is True
+    r = call(api, "GET", "/transactions", headers={"authorization": f"Bearer {r.json()['token']}"})
+    assert r.status == 403 and r.json()["error"]["code"] == "lock_required"
 
 
 def test_sign_in_needs_a_fresh_code_once_set_up():
@@ -162,7 +183,7 @@ def test_sign_in_needs_a_fresh_code_once_set_up():
     r = _sign_in("aal2_t", code)
     assert r.status == 201 and r.json()["stage"] == "aal2"
     assert _sign_in("aal2_t", code).json()["error"]["code"] == "bad_code"   # a code works once
-    assert call(api, "GET", "/second-factor", headers=h).json() == {"enabled": True, "recovery_left": 8}
+    assert call(api, "GET", "/second-factor", headers=h).json() == {"enabled": True, "authenticator": True, "passkeys": 0, "recovery_left": 8}
 
 
 def test_wrong_codes_count_toward_the_lockout():
@@ -250,7 +271,7 @@ def test_statement_check_save_retry_and_summary():
     d = r.json()
     flagged = [l for l in d["lines"] if l["flagged"]]
     assert d["already_saved_as"] is None and d["report"]["needs_review"] == len(flagged) >= 1
-    assert _sql("SELECT COUNT(*) FROM transactions")[0][0] == 0  # check saves nothing
+    assert _sql("SELECT COUNT(*) FROM transactions t JOIN users u USING (user_id) WHERE u.username = 'flow_t'")[0][0] == 0  # check saves nothing
 
     review = json.dumps({"actions": {str(flagged[0]["index"]): "Keep as read"}, "categories": {}})
     save = multipart({"file": ("synthetic.pdf", FAKE_PDF)}, {"review": review}, headers=h)
