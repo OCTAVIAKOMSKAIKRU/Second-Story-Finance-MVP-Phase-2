@@ -19,11 +19,13 @@ def tx_hash(date, description, amount, balance):
     # hash exactly like rows from the parser (Timestamp). The format is unchanged from v3.
     return hashlib.sha256(f"{pd.Timestamp(date)}{str(description).strip().upper()}{float(amount):.2f}{float(balance):.2f}".encode()).hexdigest()
 
-def save_statement(user_id, file_name, display_name, file_hash, df):
+def save_statement(user_id, file_name, display_name, file_hash, df, replaces=None):
     """
     Stores the document record and its reviewed transactions in ONE database transaction,
     so a failure never leaves an empty document behind that blocks a re-upload.
     Lines already in the user's ledger (for example from an overlapping statement) are skipped and counted.
+    replaces: one of the user's statements to remove in the same transaction (its lines, its receipt links, its
+    record), so a fresh read replaces it or nothing changes at all.
     Returns dict(doc_id, inserted, already_in_ledger).
     """
     rows, seen = [], set()
@@ -35,6 +37,13 @@ def save_statement(user_id, file_name, display_name, file_hash, df):
         rows.append(dict(uid=user_id, dt=pd.Timestamp(r["date"]).date(), desc=r["description"], amt=round(float(r["amount"]), 2),
                          bal=round(float(r["balance"]), 2), cat=r.get("category", "Uncategorized"), hsh=h))
     with get_engine().begin() as c:
+        if replaces is not None:
+            p = dict(d=replaces, u=user_id)
+            c.execute(text("UPDATE transactions SET receipt_matched = FALSE, receipt_doc_id = NULL "
+                           "WHERE receipt_doc_id = :d AND user_id = :u"), p)
+            c.execute(text("DELETE FROM transactions WHERE doc_id = :d AND user_id = :u"), p)
+            if c.execute(text("DELETE FROM documents WHERE doc_id = :d AND user_id = :u AND file_type = 'statement'"), p).rowcount != 1:
+                raise LookupError("statement to replace not found")
         doc_id = c.execute(text("INSERT INTO documents (user_id, file_name, display_name, file_hash, file_type) "
                                 "VALUES (:uid, :fn, :dn, :fh, 'statement')"),
                            dict(uid=user_id, fn=file_name[:255], dn=display_name[:255], fh=file_hash)).lastrowid

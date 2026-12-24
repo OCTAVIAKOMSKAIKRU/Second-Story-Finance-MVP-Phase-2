@@ -290,6 +290,29 @@ def test_statement_check_save_retry_and_summary():
     assert call(api, "GET", "/summary", headers=h, query="month=2030-01").status == 404
 
 
+def test_the_same_statement_again_is_kept_or_replaced_never_an_error():
+    h = _user("dup_t")
+    first = json.dumps({"actions": {}, "categories": {}})
+    assert call(api, "POST", "/statements", **multipart({"file": ("s.pdf", FAKE_PDF)}, {"review": first}, headers=h)).status == 201
+    chk = call(api, "POST", "/statements/check", **multipart({"file": ("s.pdf", FAKE_PDF)}, headers=h)).json()
+    saved = chk["already_saved"]
+    assert saved["doc_id"] == chk["already_saved_as"] and saved["name"].startswith("Statement:") and len(saved["saved_on"]) == 10
+    tx = call(api, "GET", "/transactions", headers=h).json()["transactions"]
+    flagged = [l for l in chk["lines"] if l["flagged"]]
+    # replace with a fresh read that leaves one line out: one transaction, old lines gone, new doc
+    review = json.dumps({"actions": {str(flagged[0]["index"]): "Leave out"}, "categories": {}})
+    r = call(api, "POST", "/statements", **multipart({"file": ("s.pdf", FAKE_PDF)}, {"review": review, "replace": "1"}, headers=h))
+    assert r.status == 201 and r.json()["replaced"] is True and r.json()["doc_id"] != saved["doc_id"]
+    after = call(api, "GET", "/transactions", headers=h).json()["transactions"]
+    assert len(after) == len(tx) - 1 and not {t["id"] for t in after} & {t["id"] for t in tx}
+    assert len(call(api, "GET", "/documents", headers=h).json()["documents"]) == 1
+    # someone else's same file is theirs: replace=1 never touches another account
+    o = _user("dup_other")
+    r = call(api, "POST", "/statements", **multipart({"file": ("s.pdf", FAKE_PDF)}, {"review": first, "replace": "1"}, headers=o))
+    assert r.status == 201 and r.json()["replaced"] is False
+    assert len(call(api, "GET", "/transactions", headers=h).json()["transactions"]) == len(after)
+
+
 def test_review_decisions_are_validated():
     h = _user("review_t")
     for bad in ('{"actions": {"99": "Leave out"}}', '{"actions": {"1": "Delete everything"}}',

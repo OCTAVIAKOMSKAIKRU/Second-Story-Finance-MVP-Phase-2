@@ -528,8 +528,13 @@ def check_statement(request, uid, upload):
     d, rep, _ = _read_statement(uid, data)
     fh = hashlib.sha256(data).hexdigest()
     existing = db.get_document_by_hash(uid, fh)
-    return ok({"file_hash": fh, "already_saved_as": existing["doc_id"] if existing else None, "report": rep, "lines": _lines(d),
-               "actions": ACTIONS})
+    saved = None
+    if existing:
+        when = existing.get("upload_date")
+        saved = {"doc_id": existing["doc_id"], "name": existing.get("display_name"),
+                 "saved_on": when.date().isoformat() if hasattr(when, "date") else None}
+    return ok({"file_hash": fh, "already_saved_as": existing["doc_id"] if existing else None, "already_saved": saved,
+               "report": rep, "lines": _lines(d), "actions": ACTIONS})
 
 
 def _review(fields, n_lines):
@@ -551,14 +556,16 @@ def save_statement_route(request, uid, upload):
     actions, cats = _review(fields, len(d))
     fh = hashlib.sha256(data).hexdigest()
     existing = db.get_document_by_hash(uid, fh)
-    if existing:  # retrying a save that already went through is safe: nothing is stored twice
-        return ok({"doc_id": existing["doc_id"], "inserted": 0, "already_in_ledger": None, "already_saved": True})
+    replace = fields.get("replace") == "1"
+    if existing and not replace:  # retrying a save that already went through is safe: nothing is stored twice
+        return ok({"doc_id": existing["doc_id"], "inserted": 0, "already_in_ledger": None, "already_saved": True, "replaced": False})
     clean = apply_review(d, actions, cats, rules)
     if clean.empty:
         raise ApiError(422, "nothing_to_save", "Every line was left out, so there is nothing to save.")
     span = f"{clean['date'].min():%d %b %Y} to {clean['date'].max():%d %b %Y}"
-    out = save_statement(uid, name, f"Statement: {span}", fh, clean)
-    return ok(dict(out, already_saved=False), 201)
+    # replace=1 replaces only the saved copy of this same file, in one transaction with the new read
+    out = save_statement(uid, name, f"Statement: {span}", fh, clean, replaces=existing["doc_id"] if (existing and replace) else None)
+    return ok(dict(out, already_saved=False, replaced=bool(existing and replace)), 201)
 
 
 def documents(request, uid):

@@ -117,6 +117,37 @@
     <button type="button" class="btn primary" data-action="codes-saved">I have saved them</button>
   </section>
 
+  <!-- A statement: choose, check, decide, save -->
+  <section data-view="statement" hidden>
+    <h1>Every line, checked <em>before it counts.</em></h1>
+    <form data-form="check" id="st-pick">
+      <label for="st-file">Your ABSA PDF statement</label>
+      <input id="st-file" name="file" type="file" accept="application/pdf,.pdf" required>
+      <p class="hint" id="st-size">Up to 10 MB. It is read on our server and kept only if you save it.</p>
+      <button type="submit" class="btn primary">Check it</button>
+    </form>
+    <div id="st-result" hidden>
+      <p class="filename" id="st-name"></p>
+      <div id="st-dup" class="card calm" hidden>
+        <h2>You saved this statement before</h2>
+        <p id="st-dup-when"></p>
+        <button type="button" class="btn primary" data-action="keep-saved">Keep the saved copy</button>
+        <button type="button" class="btn" data-action="replace-mode">Replace it with this read</button>
+      </div>
+      <div id="st-review">
+        <p class="warn" id="st-replace-warn" hidden>Replacing removes the saved copy, including any category changes and receipt matches on its lines, and stores this read instead, in one step. If anything goes wrong, the saved copy stays as it is.</p>
+        <ul class="counts" id="st-counts"></ul>
+        <p class="hint" id="st-hint"></p>
+        <button type="button" class="btn primary" data-action="save-statement" id="st-save-top">Save to ledger</button>
+        <ol class="lines" id="st-lines"></ol>
+        <button type="button" class="btn" data-action="more-lines" id="st-more" hidden>Show more lines</button>
+        <button type="button" class="btn primary" data-action="save-statement" id="st-save-bottom">Save to ledger</button>
+        <button type="button" class="link" data-action="discard-statement">Discard this read</button>
+      </div>
+    </div>
+    <button type="button" class="link" data-action="back-home" id="st-back">Back</button>
+  </section>
+
   <!-- Signed in -->
   <section data-view="home" hidden>
     <h1>Welcome, <span id="home-name"></span>.</h1>
@@ -132,8 +163,9 @@
     </div>
     <div class="card">
       <h2>Statements</h2>
-      <p>Checking statements line by line arrives in this app in the next step. Until then, use the full app.</p>
-      <a class="btn" href="/">Open the full app</a>
+      <p>Check an ABSA PDF statement line by line against its running balance, then save it to your ledger.</p>
+      <button type="button" class="btn primary" data-action="open-statement">Check a statement</button>
+      <p class="hint">Your months and receipts are in the full app for now. <a href="/">Open the full app</a></p>
     </div>
     <div id="home-codes" class="card" hidden>
       <h2>Recovery codes</h2>

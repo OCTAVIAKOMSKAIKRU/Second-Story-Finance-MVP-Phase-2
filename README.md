@@ -92,14 +92,17 @@ are cached for a year. The app still needs a connection for every action; offlin
 planned web app (option B), which will use the API below.
 
 The phone web app is at `/app` (`webapp.py`, files in `web/app/`). It is being built in steps; so far it covers
-registering, signing in and the second lock:
+registering, signing in, the second lock and checking a statement:
 
 - sign-in with a fingerprint, face or screen lock (a passkey), with no username to type;
 - password sign-in, then a code or a recovery code;
-- adding the lock, passkey first, with the authenticator app as the fallback.
+- adding the lock, passkey first, with the authenticator app as the fallback;
+- checking an ABSA PDF statement: every line against the running balance, flagged lines first with a suggested
+  decision, then saving with your decisions. A statement already saved stores nothing twice.
 
-Statements come next; until then it links to the full app. It is plain HTML, CSS and JavaScript with system fonts,
-and its first visit downloads about 13 KB (measured: 12.7 KB compressed, logo included). It talks only to the API on
+Months, receipts and relabelling are still in the full app. The API keeps nothing until you save, so saving sends
+the PDF a second time; the screen shows how much data each step uses. It is plain HTML, CSS and JavaScript with
+system fonts, and its first visit downloads about 16 KB (measured: 15.9 KB compressed, logo included). It talks only to the API on
 the same address and keeps no token: the session is the API's HttpOnly cookie. Its Content-Security-Policy allows
 only its own files.
 
@@ -148,6 +151,10 @@ throwaway MariaDB, builds the image and checks it with `deploy/check_image.sh`.
 Managed by Alembic (`2sc_finance_mvp/migrations/`): `users`, `documents`, `transactions`, `user_rules`,
 `consent_log`, `login_attempts`, `user_sessions` (API sign-ins), `recovery_codes` (hashes only), and one reserved
 table not used yet (`receipts`). The authenticator key is stored encrypted on `users`.
+
+Statement lines are unique per account (`uq_user_tx`: user and line), never across accounts. Migration `0004` removes
+an older unique index on the line alone, if a database has one: with it, two accounts could not hold the same
+statement, and the second account's save failed. It removes an index only; no row changes.
 
 ## Next
 

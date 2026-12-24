@@ -6,6 +6,13 @@ SELECT 'usernames unique (case-insensitive)' AS check_name,
        (SELECT COUNT(*) FROM (SELECT LOWER(username) u FROM users GROUP BY LOWER(username) HAVING COUNT(*) > 1) d) AS violations,
        (SELECT COUNT(*) FROM users) AS out_of
 UNION ALL
+SELECT 'statement lines unique per account, not across accounts (no UNIQUE on tx_hash alone)',
+       (SELECT COUNT(*) FROM (SELECT index_name FROM information_schema.statistics
+                              WHERE table_schema = DATABASE() AND table_name = 'transactions' AND non_unique = 0
+                              GROUP BY index_name HAVING COUNT(*) = 1 AND MAX(column_name) = 'tx_hash') d),
+       (SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
+        WHERE table_schema = DATABASE() AND table_name = 'transactions' AND non_unique = 0)
+UNION ALL
 SELECT 'passkey handles unique',
        (SELECT COUNT(*) FROM (SELECT webauthn_handle FROM users WHERE webauthn_handle IS NOT NULL
                               GROUP BY webauthn_handle HAVING COUNT(*) > 1) d),
