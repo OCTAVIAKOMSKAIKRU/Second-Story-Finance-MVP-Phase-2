@@ -55,6 +55,17 @@ def setup_link(secret_b32, username):
             f"&algorithm=SHA1&digits={DIGITS}&period={STEP_S}")
 
 
+def qr_svg(link):
+    """The setup link as a QR code (SVG markup), drawn on the server by segno: scanning it with the phone adds the key
+    without typing 32 characters. Dark on white with the standard quiet zone, so every authenticator app reads it."""
+    import io
+    import segno
+    out = io.BytesIO()   # with the SVG namespace (svg_inline omits it), so a browser draws it when it is added to the page
+    segno.make(link, error="m").save(out, kind="svg", xmldecl=False, svgns=True, nl=False, omitsize=True, scale=5, border=4,
+                                     dark="#1f241d", light="#ffffff")
+    return out.getvalue().decode("utf-8")
+
+
 def group(secret_b32):
     """The key in groups of four, easier to type by hand."""
     return " ".join(secret_b32[i:i + 4] for i in range(0, len(secret_b32), 4))

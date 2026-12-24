@@ -184,10 +184,13 @@ def setup_step():
         st.session_state.setup_secret = secret
     secret = st.session_state.setup_secret
     st.markdown("**1. Get an authenticator app** on your phone: Google Authenticator, Microsoft Authenticator or similar.")
-    st.markdown("**2. Add Second Story to the app.** On the phone that has the app, tap:")
+    st.markdown("**2. Add Second Story to the app.** In the app, tap **+** and **Scan a QR code**, then point "
+                "your phone at this code:")
+    st.image(totp.qr_svg(totp.setup_link(secret, name)), width=220)
+    st.caption("Already on the phone that has the app? Tap the button instead.")
     st.link_button("Add to my authenticator app", totp.setup_link(secret, name))
-    st.markdown("On a computer, or if the button does nothing: in the app, choose *enter a setup key*, pick "
-                "*time based*, and type this key **into the app**, not below:")
+    st.markdown("Can't scan? In the app, choose *enter a setup key*, pick *time based*, and type this key "
+                "**into the app**, not below:")
     st.code(totp.group(secret), language=None)
     with st.form("confirm"):
         c = st.text_input("3. Type the 6-digit code the app now shows", max_chars=48, autocomplete="one-time-code",

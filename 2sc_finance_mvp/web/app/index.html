@@ -92,9 +92,11 @@
     <h1>Add the code lock</h1>
     <ol class="steps">
       <li><strong>Get an authenticator app</strong> on your phone: Google Authenticator, Microsoft Authenticator or similar.</li>
-      <li><strong>Add Second Story to the app.</strong> On the phone that has the app:
+      <li><strong>Add Second Story to the app.</strong> In the app, tap <em>+</em> and <em>Scan a QR code</em>, then point your phone at this code:
+        <div id="totp-qr" class="qr" role="img" aria-label="QR code that adds Second Story to your authenticator app"></div>
+        <span class="hint">Already on the phone that has the app? Tap the button instead.</span>
         <a id="totp-link" class="btn" href="#">Add to my authenticator app</a>
-        <span class="hint">On a computer, or if that does nothing: in the app, choose <em>enter a setup key</em>, pick <em>time based</em>, and type this key <strong>into the app</strong>, not below:</span>
+        <span class="hint">Can't scan? In the app, choose <em>enter a setup key</em>, pick <em>time based</em>, and type this key <strong>into the app</strong>, not below:</span>
         <code id="totp-key" class="key"></code>
       </li>
       <li>

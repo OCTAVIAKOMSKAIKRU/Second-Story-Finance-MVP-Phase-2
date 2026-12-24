@@ -409,6 +409,12 @@
       if (r.error) return fail(r.error.message);
       $('#totp-key').textContent = r.data.secret_grouped;
       $('#totp-link').href = r.data.otpauth_url;
+      // The server's own SVG, parsed as SVG (not HTML) and only drawing elements kept: no script can come with it.
+      const svg = new DOMParser().parseFromString(r.data.qr_svg || '', 'image/svg+xml').documentElement;
+      const box = $('#totp-qr');
+      if (svg && svg.nodeName === 'svg' && !svg.querySelector('script,foreignObject')) {
+        box.replaceChildren(document.importNode(svg, true)); box.hidden = false;
+      } else { box.replaceChildren(); box.hidden = true; }
       $('#totp-in').value = '';
       show('totp');
     },

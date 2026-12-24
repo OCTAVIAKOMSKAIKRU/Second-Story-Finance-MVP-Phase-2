@@ -34,6 +34,8 @@ input:focus{border-color:var(--dark)}
 .card{background:#fff;border:1px solid var(--line);border-radius:1rem;padding:1.1rem 1.1rem 1.25rem;margin:1rem 0}
 .card p{margin:0 0 .25rem;color:var(--muted)}
 .steps{padding-left:1.25rem;margin:0}.steps li{margin:0 0 1.25rem}.steps li::marker{font-weight:700;color:var(--clay)}
+.qr{width:220px;max-width:100%;margin:.75rem 0 .25rem;background:#fff;border-radius:.6rem;line-height:0}
+.qr svg{width:100%;height:auto}
 .key,.codes{display:block;margin:.75rem 0 0;padding:.9rem 1rem;background:var(--soft);border-radius:.6rem;
   font:400 1.05rem/1.7 ui-monospace,Menlo,monospace;letter-spacing:.06em;overflow-wrap:anywhere;user-select:all}
 .codes{white-space:pre-wrap}

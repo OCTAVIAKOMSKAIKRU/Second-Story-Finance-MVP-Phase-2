@@ -330,6 +330,7 @@ def begin_second_factor(request, uid):
     if secret is None:
         raise ApiError(503 if msg == mfa.NOT_CONFIGURED else 409, "not_configured" if msg == mfa.NOT_CONFIGURED else "conflict", msg)
     return ok({"secret": secret, "secret_grouped": totp.group(secret), "otpauth_url": totp.setup_link(secret, name),
+               "qr_svg": totp.qr_svg(totp.setup_link(secret, name)),
                "digits": totp.DIGITS, "period_s": totp.STEP_S}, 201)
 
 
