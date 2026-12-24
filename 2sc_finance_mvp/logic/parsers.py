@@ -112,6 +112,37 @@ def parse_absa_robust(file_bytes):
         text = "\n".join(page.extract_text() or "" for page in pdf.pages)
     return parse_statement_text(text)
 
+
+# Why a file gave no lines, and what the person can do next. No dead ends: each says the next step.
+STATEMENT_PROBLEMS = {
+    "not_pdf": "This file is not a PDF. Download your statement from ABSA online banking or the ABSA app as a PDF, "
+               "then upload that file.",
+    "locked": "This PDF is password-protected, so it cannot be read. Open it with its password, save a copy without "
+              "one (for example Print, then Save as PDF), and upload that copy.",
+    "damaged": "This PDF could not be opened. It may be damaged or only partly downloaded. Download it again and retry.",
+    "no_text": "This PDF has no text in it: it looks like a scan or a photo. Download the statement from ABSA online "
+               "banking or the ABSA app instead, which gives a PDF with text.",
+    "not_absa": "No ABSA statement lines were found in this PDF. Only ABSA PDF statements can be read for now: "
+                "check that this is an ABSA account statement, not another bank's or a different document.",
+}
+
+
+def read_statement_pdf(file_bytes):
+    """(rows, None) when lines were read, else ([], problem) with a key of STATEMENT_PROBLEMS. Never raises for a bad
+    file: a locked, damaged or scanned PDF is a message for the person, not a crash."""
+    if not file_bytes.startswith(b"%PDF"):
+        return [], "not_pdf"
+    try:
+        with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
+            text = "\n".join(page.extract_text() or "" for page in pdf.pages)
+    except Exception as e:  # pdfplumber wraps pdfminer's errors; the original is its first argument
+        inner = e.args[0] if e.args else e
+        return [], "locked" if "Password" in type(inner).__name__ or "Encrypt" in type(inner).__name__ else "damaged"
+    if not text.strip():
+        return [], "no_text"
+    rows = parse_statement_text(text)
+    return (rows, None) if rows else ([], "not_absa")
+
 _RECEIPT_AMOUNT = re.compile(r"(\d{1,3}(?:[ ,]\d{3})*[.,]\d{2}|\d+[.,]\d{2})")
 
 def receipt_total(text):

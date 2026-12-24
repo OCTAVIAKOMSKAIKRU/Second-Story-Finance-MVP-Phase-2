@@ -27,6 +27,6 @@ USER app
 
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
-  CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"PORT\"]}/_stcore/health', timeout=4)"
+  CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"PORT\"]}/full/_stcore/health', timeout=4)"
 # serve.py wraps main.py and compresses Streamlit's static files (see serve.py).
 CMD ["sh", "-c", "exec streamlit run serve.py --server.port=${PORT} --server.address=0.0.0.0"]

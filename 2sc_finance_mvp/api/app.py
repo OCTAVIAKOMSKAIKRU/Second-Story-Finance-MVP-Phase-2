@@ -31,7 +31,7 @@ from database.receipts import match_receipt
 from logic.analytics import CONSENT_VERSION, PURPOSE, CONSENT_TEXT
 from logic import totp
 from logic.categorize import ALL_CATEGORIES
-from logic.parsers import parse_absa_robust
+from logic.parsers import parse_absa_robust, read_statement_pdf, STATEMENT_PROBLEMS
 from logic.validation import ACTIONS, apply_review, income_candidate, ledger_frame, period_summary, prepare_statement
 
 log = logging.getLogger(__name__)
@@ -301,7 +301,12 @@ def sign_in(request, data):
         raise UNAVAILABLE
     if not good:
         security.record_failure(username)
-        raise ApiError(401, "bad_code", "That code is not right, or was already used. Try the newest code.")
+        try:
+            why = mfa.why_refused(uid, code)
+        except ConnectionError:
+            why = "wrong_code"
+        log.warning("sign-in code refused: reason=%s", why)
+        raise ApiError(401, "bad_code", mfa.REFUSED.get(why, mfa.REFUSED["wrong_code"]))
     security.reset_attempts(username)
     extra = {"recovery_code_replacement": replacement} if replacement else None
     return _session_response(uid, "aal2", extra=extra)
@@ -515,10 +520,16 @@ def _lines(d):
 
 def _read_statement(uid, data):
     if not data.startswith(b"%PDF"):
-        raise ApiError(415, "not_pdf", "The file is not a PDF.")
-    rows = parse_absa_robust(data)
+        raise ApiError(415, "not_pdf", STATEMENT_PROBLEMS["not_pdf"])
+    try:
+        rows = parse_absa_robust(data)
+    except Exception:          # a locked or damaged PDF: explained below, never a 500
+        rows = []
     if not rows:
-        raise ApiError(422, "unreadable", "No transactions could be read. Is it an ABSA PDF statement?")
+        _, problem = read_statement_pdf(data)
+        problem = problem or "not_absa"
+        log.warning("statement unreadable: reason=%s", problem)
+        raise ApiError(422, "unreadable", STATEMENT_PROBLEMS[problem])
     rules = db.get_user_rules(uid)
     d, rep = prepare_statement(pd.DataFrame(rows), rules)
     return d, rep, rules

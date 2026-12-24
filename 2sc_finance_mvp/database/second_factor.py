@@ -232,10 +232,27 @@ def verify(user_id, code):
         conn.close()
 
 
+# What the person is told for each reason why_refused gives. Shared by the Streamlit app and the API.
+REFUSED = {
+    "already_used": "That code was just used. Wait for the next one in your authenticator app, then enter it once.",
+    "wrong_code": "That code is not right. Use the newest code from the entry for this account in your authenticator "
+                  "app (it shows the username), or one of your recovery codes.",
+    "clock_off": "That code belongs to a different time. Turn on automatic date and time on your phone and on this "
+                 "computer, then try the newest code.",
+    "passkey_only": "This account uses fingerprint or screen-lock sign-in, not an authenticator app. Use that, or one "
+                    "of your recovery codes.",
+    "no_lock": "This account has no code lock yet. Go back and sign in again to add one.",
+    "key_unreadable": "Sign-in codes cannot be checked on this server right now (its key has changed). Use a "
+                      "recovery code, or contact support.",
+    "not_configured": "Sign-in codes are not configured on this server. Contact support.",
+    "recovery_not_found": "That recovery code is not right, or was already used.",
+}
+
+
 def why_refused(user_id, code):
     """Read-only, after verify() refused a code: the reason, for a precise message and one log line (no code, key or
-    username). One of: 'already_used', 'wrong_code', 'clock_off', 'no_lock', 'key_unreadable', 'not_configured',
-    'recovery_not_found'."""
+    username). One of: 'already_used', 'wrong_code', 'clock_off', 'passkey_only', 'no_lock', 'key_unreadable',
+    'not_configured', 'recovery_not_found'."""
     cipher = _cipher()
     if cipher is None:
         return "not_configured"
@@ -248,7 +265,8 @@ def why_refused(user_id, code):
         c.execute("SELECT totp_secret_enc IS NOT NULL, totp_enabled_at IS NOT NULL FROM users WHERE user_id = %s", (user_id,))
         row = c.fetchone()
         if not row or not row[1]:
-            return "no_lock"
+            c.execute("SELECT EXISTS(SELECT 1 FROM passkeys WHERE user_id = %s)", (user_id,))
+            return "passkey_only" if c.fetchone()[0] else "no_lock"
         secret, _, last = _secret(c, user_id, cipher)
         if secret is None:
             return "key_unreadable"

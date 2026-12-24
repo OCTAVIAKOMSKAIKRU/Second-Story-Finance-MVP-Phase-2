@@ -1,8 +1,10 @@
 /* Second Story Finance design tokens: the one place colours, type and radii are defined.
+   --clay-deep is the same clay, deep enough for small text and for white text on it (WCAG 2.2 AA: 5.2:1 on cream,
+   5.5:1 under white); --clay stays for large type, lines and charts (3.9:1, enough for those).
    Used by ui/theme.py (page) and every component in ui/components.py (shadow DOM). */
 :host, :root {
   --cream: #F7F8F2; --soft: #EBEDDF; --sage: #BDC497; --sage2: #A5AE6F; --olive: #576553;
-  --dark: #333B30; --clay: #CC5833; --ink: #2a2e27; --plum: #7d4f50; --sand: #d1be9c;
+  --dark: #333B30; --clay: #CC5833; --clay-deep: #B04826; --ink: #2a2e27; --plum: #7d4f50; --sand: #d1be9c;
   --muted: #59604f; --line: rgba(51, 59, 48, .12); --neg: #8f3a1c; --bad: #fdf1ea; --hit: #eef3e2;
   --pop: 'Poppins', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --ser: 'Cormorant Garamond', Georgia, serif;

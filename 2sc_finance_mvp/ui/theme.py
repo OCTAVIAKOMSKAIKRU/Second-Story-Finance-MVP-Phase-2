@@ -34,7 +34,7 @@ em.ss{font:italic 300 1.06em var(--ser);color:var(--clay);letter-spacing:0}
 /* buttons: the demo's pill with a sliding fill */
 .stButton>button,.stDownloadButton>button,.stFormSubmitButton>button{border-radius:99px;font:400 11px var(--mono);letter-spacing:.1em;text-transform:uppercase;min-height:48px;padding:0 24px;transition:transform .2s,background .3s,border-color .2s}
 .stButton>button:hover,.stFormSubmitButton>button:hover{transform:translateY(-2px)}
-.stButton>button[kind="primary"],.stFormSubmitButton>button[kind="primaryFormSubmit"]{background:var(--clay);border:0;color:#fff}
+.stButton>button[kind="primary"],.stFormSubmitButton>button[kind="primaryFormSubmit"]{background:var(--clay-deep);border:0;color:#fff}
 .stButton>button[kind="primary"]:hover,.stFormSubmitButton>button[kind="primaryFormSubmit"]:hover{background:var(--dark);color:#fff}
 .stButton>button[kind="secondary"],.stFormSubmitButton>button[kind="secondaryFormSubmit"]{background:#fff;border:1px solid rgba(51,59,48,.35);color:var(--dark)}
 .stButton>button[kind="secondary"]:hover,.stFormSubmitButton>button[kind="secondaryFormSubmit"]:hover{background:var(--sage);border-color:var(--sage);color:var(--dark)}
@@ -51,12 +51,18 @@ em.ss{font:italic 300 1.06em var(--ser);color:var(--clay);letter-spacing:0}
 [data-testid="stToast"]{border-radius:1.2rem;background:var(--dark);color:var(--cream)}
 /* headings */
 .ss-head{display:flex;gap:18px;align-items:center;margin:4px 0 18px}.ss-head img{height:64px}
-.ss-kick,.ss-lbl{font:400 11px var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--clay)}
+.ss-kick,.ss-lbl{font:400 11px var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--clay-deep)}
 .ss-lbl{display:flex;gap:12px;align-items:center;margin:18px 0 8px}.ss-lbl:before{content:"";width:24px;height:1px;background:currentColor}
 .ss-head h1{margin:2px 0 0;font-size:clamp(28px,4.6vw,48px);font-weight:800;line-height:1.05}.ss-head p{margin:6px 0 0;color:#3d423a}
 .ss-sec h2{font-weight:800;font-size:clamp(24px,3.4vw,36px);line-height:1.08;margin:0}
 .ss-sec p{margin:8px 0 14px;max-width:46em;color:#3d423a;font-size:clamp(15px,1.5vw,17px)}
 .ss-note{font-size:13px;color:var(--muted);border-left:3px solid var(--clay);padding-left:12px}
+.ss-step{margin:0 0 18px}.ss-step p{margin:0;font:400 11px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.ss-step ol{list-style:none;display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:0;margin:8px 0 0;max-width:460px}
+.ss-step li{height:4px;border-radius:99px;background:var(--soft);margin:0}.ss-step li.done{background:var(--olive)}.ss-step li.now{background:var(--clay)}
+.ss-why{margin:4px 0 16px;padding:10px 14px;border-left:3px solid var(--olive);background:#fff;border-radius:6px;font-size:14px;color:var(--ink)}
+[data-testid="stTextInputRootElement"],[data-testid="stNumberInputContainer"]{border-color:rgba(51,59,48,.65)!important}   /* 3:1 */
+[data-testid="stHeaderActionElements"]{display:none}   /* 16 px heading-link icons: below the 24 px target size */
 .ss-empty{margin:14px 0;padding:22px;border:1px dashed rgba(51,59,48,.3);border-radius:1.6rem;color:var(--muted);font-size:14.5px}
 /* onboarding (brand_header(narrow=True)): brand bar top-left, then one left-aligned column of readable width.
    The app itself keeps the wide layout for its tables. */
@@ -93,6 +99,20 @@ def brand_header(title_html, sub, narrow=False):
         return
     st.markdown(f'<div class="ss-head"><img src="{_svg("logo-stacked.svg")}" alt="The Second Story"><div><span class="ss-kick">Second Story Finance · prototype</span>'
                 f'<h1>{title_html}</h1><p>{sub}</p></div></div>', unsafe_allow_html=True)
+
+STEPS = ("Account", "Second lock", "First statement")
+WHY_LOCK = ("Why we ask: a statement shows who pays you, where you shop and what you earn. A second lock keeps that "
+            "yours, even if someone learns your password.")
+WHY_UPLOAD = "Up to 10 MB. The PDF itself is never stored: its lines are read on our server and kept only if you save them."
+
+def stepper(n):
+    """The honest first-visit counter: step n of the 3 (account, second lock, first statement). Same look as /app."""
+    bars = "".join(f'<li class="{"done" if i < n - 1 else "now" if i == n - 1 else ""}"></li>' for i in range(3))
+    st.markdown(f'<div class="ss-step"><p>Step {n} of 3 · {STEPS[n - 1]}</p><ol aria-hidden="true">{bars}</ol></div>',
+                unsafe_allow_html=True)
+
+def why(text):
+    st.markdown(f'<p class="ss-why">{text}</p>', unsafe_allow_html=True)
 
 def section(kicker, title_html, lead=""):
     """The demo's step heading: kicker line, headline with an italic accent, short lead. Static, trusted text only."""

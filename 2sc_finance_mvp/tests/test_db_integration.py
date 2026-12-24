@@ -124,6 +124,18 @@ def test_a_used_code_is_told_apart_from_a_wrong_one(users):
         assert mfa.why_refused(uid, off) == "clock_off"
     assert mfa.why_refused(uid, "ABCD-EFGH-JKLM-NPQR-STUV") == "recovery_not_found"
 
+def test_a_code_on_a_passkey_only_account_says_so(users):
+    """No authenticator app, only a passkey: a typed code is not 'no lock', it is the wrong kind of lock."""
+    from database import second_factor as mfa
+    db.register_user("pk_only", "pk-only-password"); uid = db.login_user("pk_only", "pk-only-password")
+    assert mfa.why_refused(uid, "123456") == "no_lock"
+    conn = db.get_db_connection(); c = conn.cursor()
+    c.execute("INSERT INTO passkeys (user_id, credential_id, credential_hash, public_key, sign_count, backed_up, name) "
+              "VALUES (%s, %s, %s, %s, 0, 0, 'synthetic device')", (uid, b"synthetic-id", "0" * 64, b"synthetic-key"))
+    conn.commit(); conn.close()
+    assert mfa.why_refused(uid, "123456") == "passkey_only"
+    assert "fingerprint" in mfa.REFUSED["passkey_only"]
+
 def test_credentials_are_validated(users):
     assert db.register_user("x" * 60, "long-enough-pw")[0] is False
     assert db.register_user("ok_name", "short")[0] is False

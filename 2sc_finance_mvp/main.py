@@ -3,7 +3,7 @@ import logging
 import time
 import pandas as pd
 import streamlit as st
-from logic.parsers import parse_absa_robust, parse_receipt_ocr
+from logic.parsers import parse_absa_robust, parse_receipt_ocr, read_statement_pdf, STATEMENT_PROBLEMS
 from logic.validation import prepare_statement, apply_review, ledger_frame, candidate_matches, income_candidate
 from logic.categorize import suggest_pattern, rule_can_apply, rule_label
 from logic.analytics import (emit, new_anonymous_id, PURPOSE, CONSENT_VERSION, CONSENT_TEXT, consent_given,
@@ -18,7 +18,7 @@ from security import is_locked, record_failure, reset_attempts
 from database import second_factor as mfa
 from database.db_manager import SESSION_MAX_S, SESSION_IDLE_S, has_bank_data  # NIST AAL2 limits, as the API's
 from logic import totp, diagnostics
-from ui.theme import apply_theme, brand_header, sidebar_logo, section, empty
+from ui.theme import apply_theme, brand_header, sidebar_logo, section, empty, stepper, why, WHY_LOCK, WHY_UPLOAD
 from ui.components import review_ledger, saved_ledger, reflect
 
 st.set_page_config(page_title="Second Story Finance", layout="wide")
@@ -94,9 +94,12 @@ def load_ledger(uid, rules):
 def read_statement(name, fb, fh, replaces=None):
     if not st.session_state.locked: return fail(LOCK_LINE + " Add it on the Upload tab first.")
     with st.spinner("Reading each line and checking it against your running balance..."):
-        data = parse_absa_robust(fb)
+        try: data = parse_absa_robust(fb)
+        except Exception: data = []   # a locked or damaged PDF: explained below, never a crash
     if not data:
-        st.error("We could not read any transactions from this file. Is it an ABSA PDF statement?"); return
+        problem = read_statement_pdf(fb)[1] or "not_absa"
+        logging.getLogger("ss.finance").warning("statement unreadable: reason=%s", problem)
+        st.error(STATEMENT_PROBLEMS[problem]); return
     d, rep = prepare_statement(pd.DataFrame(data), rules)  # rules: the signed-in user's own, loaded below
     st.session_state.pending = dict(hash=fh, name=name, df=d, report=rep, review={}, seen=False, replaces=replaces)
     done(f"Read {rep['rows_read']} lines. {rep['needs_review']} need your decision.", CHECK)
@@ -173,19 +176,6 @@ def password_step(u, p):
     if not uid_: record_failure(u); st.error("Invalid username or password")
     return uid_
 
-REFUSED = {
-    "already_used": "That code was just used. Wait for the next one in your authenticator app, then enter it once.",
-    "wrong_code": "That code is not right. Use the newest code from the entry for this account in your authenticator "
-                  "app (it shows the username), or one of your recovery codes.",
-    "clock_off": "That code belongs to a different time. Set your phone and this computer to set the time "
-                 "automatically, then try the newest code.",
-    "no_lock": "This account has no code lock yet. Go back and sign in again to add one.",
-    "key_unreadable": "Sign-in codes cannot be checked on this server right now (its key has changed). Use a "
-                      "recovery code, or contact support.",
-    "not_configured": "Sign-in codes are not configured on this server. Contact support.",
-    "recovery_not_found": "That recovery code is not right, or was already used.",
-}
-
 def code_step():
     """Second factor for an account that has one: an authenticator code or a recovery code."""
     brand_header("One more step.", "Enter the 6-digit code from your authenticator app, or one of your recovery codes.", narrow=True)
@@ -201,7 +191,7 @@ def code_step():
             record_failure(name)
             why = mfa.why_refused(st.session_state.pending_uid, c)
             logging.getLogger("ss.finance").warning("sign-in code refused: reason=%s", why)
-            st.error(REFUSED.get(why, REFUSED["wrong_code"])); return
+            st.error(mfa.REFUSED.get(why, mfa.REFUSED["wrong_code"])); return
         reset_attempts(name)
         signed_in(st.session_state.pending_uid, name, locked=True)
         if replacement: st.session_state.show_codes = [replacement]
@@ -209,9 +199,13 @@ def code_step():
 
 def setup_step():
     """Adding the second lock: an authenticator app. Its key is shown once, then confirmed with a first code."""
-    brand_header(LOCK_LINE, "Add a code from an authenticator app on your phone. It works offline and uses no data.", narrow=True)
     uid_ = st.session_state.user_id or st.session_state.pending_uid
     name = st.session_state.username or st.session_state.pending_name
+    brand_header(LOCK_LINE, "Add a code from an authenticator app on your phone. It works offline and uses no data.", narrow=True)
+    try: first_visit = not has_bank_data(uid_)
+    except ConnectionError: first_visit = False
+    if first_visit: stepper(2)
+    why(WHY_LOCK)
     if mfa.status(uid_)["authenticator"]:   # finished meanwhile (another tab, a double submit): never show a live key
         st.session_state.update(user_id=None, locking=False, setup_secret=None, auth_stage="code", pending_uid=uid_,
                                 pending_name=name, flash="The lock is already on for this account. "
@@ -304,9 +298,14 @@ if not st.session_state.user_id:
             elif uid_:
                 reset_attempts(u); signed_in(uid_, u, locked=False); done(f"Welcome back, {u}.")
     with tab_r:
+        stepper(1)
         with st.form("register"):
-            nu = st.text_input("Choose username", key="reg_u", help="3 to 50 characters: letters, numbers, dot, dash or underscore.")
-            np_ = st.text_input("Choose password", type="password", key="reg_p", help="At least 8 characters.")
+            nu = st.text_input("Choose username", key="reg_u")
+            st.caption("3 to 50 characters: letters, numbers, dot, dash or underscore. Only for signing in: we never "
+                       "ask for your email, phone number or ID number.")
+            np_ = st.text_input("Choose password", type="password", key="reg_p")
+            st.caption("8 to 72 characters. A short sentence is easy to remember and hard to guess. "
+                       "It is kept only as a one-way hash, never as you typed it.")
             make = st.form_submit_button("Create account")
         if make:
             ok, msg = register_user(nu, np_)
@@ -342,16 +341,19 @@ pend = st.session_state.pending
 # ---------------- 1 UPLOAD
 with t_up:
     section("Step 1", 'Bring a statement <em class="ss">and a receipt.</em>')
+    if df.empty and not pend: stepper(3 if st.session_state.locked else 2)   # first visit: nothing saved yet
     if not st.session_state.locked:   # lock when it matters: before the first bank data
         st.subheader(LOCK_LINE, anchor=False)
         st.markdown("Before your first statement, add a code from an authenticator app on your phone. "
                     "It takes a minute, works offline and uses no data.")
+        why(WHY_LOCK)
         if st.button("Add the second lock", type="primary"): st.session_state.locking = True; st.rerun()
     else:
         col_pdf, col_rcpt = st.columns(2, gap="large")
         with col_pdf:
             st.markdown("#### Bank statement")
             pdf = st.file_uploader("Drop your ABSA PDF statement here", type="pdf", key=f"statement_{st.session_state.up_nonce}")
+            st.caption(WHY_UPLOAD)
             if pdf:
                 fb = pdf.getvalue(); fh = sha(fb); existing = get_document_by_hash(uid, fh)
                 if pend and pend["hash"] == fh:

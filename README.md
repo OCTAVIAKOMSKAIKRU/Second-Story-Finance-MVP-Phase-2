@@ -77,8 +77,12 @@ Create or update the schema (back up an existing database first), then run:
 cd 2sc_finance_mvp
 alembic upgrade head --sql   # optional: print the SQL, changing nothing
 alembic upgrade head
-streamlit run main.py
+streamlit run serve.py
 ```
+
+Open `http://localhost:8501`: the address opens the phone app (`/app/`). The full app, with receipts and the desktop
+view, is at `http://localhost:8501/full/`, and the API at `/api/v1/`. All three are one site, so one sign-in cookie
+and one passkey domain cover them.
 
 After pulling a change that adds a migration, run `alembic upgrade head` again. The app checks the schema version at
 start and stops with that instruction if the database is behind; it never changes the schema itself. Reading receipt
@@ -98,20 +102,65 @@ Measured on a phone profile with an empty cache: the first visit downloads about
 are cached for a year. The app still needs a connection for every action; offline use with queued changes is the
 planned web app (option B), which will use the API below.
 
-The phone web app is at `/app` (`webapp.py`, files in `web/app/`). It is being built in steps; so far it covers
-registering, signing in, the second lock and checking a statement:
+The phone web app is at `/app` (`webapp.py`, files in `web/app/`). It covers:
 
 - sign-in with a fingerprint, face or screen lock (a passkey), with no username to type;
 - password sign-in, then a code or a recovery code;
-- adding the lock, passkey first, with the authenticator app as the fallback;
+- adding the lock, passkey first, with the authenticator app as the fallback (a QR code, or the key typed in);
 - checking an ABSA PDF statement: every line against the running balance, flagged lines first with a suggested
-  decision, then saving with your decisions. A statement already saved stores nothing twice.
+  decision, then saving with your decisions. A statement already saved stores nothing twice;
+- your months (income, real spending, net saved, savings rate, where it went), and the question that confirms income;
+- your ledger, line by line, with each category changed in place;
+- settings: fingerprint sign-in devices, new recovery codes, and the usage-counts choice.
 
-Months, receipts and relabelling are still in the full app. The API keeps nothing until you save, so saving sends
-the PDF a second time; the screen shows how much data each step uses. It is plain HTML, CSS and JavaScript with
-system fonts, and its first visit downloads about 16 KB (measured: 15.9 KB compressed, logo included). It talks only to the API on
+Receipts are still in the full app. The API keeps nothing until you save, so saving sends the PDF a second time; the
+screen shows how much data each step uses. It is plain HTML, CSS and JavaScript with system fonts, and its first visit
+downloads about 26 KB (measured on a phone profile: 22.2 KB of compressed files with the logo and colours, 26.0 KB
+with HTTP headers; onboarding v2 added 2.1 KB of that). It talks only to the API on
 the same address and keeps no token: the session is the API's HttpOnly cookie. Its Content-Security-Policy allows
 only its own files.
+
+First visit (onboarding v2): "See an example first" shows a month view built from made-up numbers, labelled as such,
+with no account and no API call. A new account sees an honest counter, "Step 1 of 3 · Account", then "Second lock",
+then "First statement", which disappears once a statement is saved. Each field that asks for something says why, in
+words checked against the code (for example: the PDF itself is never stored, only the lines you save). A refresh returns
+to the same screen: only the screen's name is kept, after # in the address, never a file, code or number. A PDF that
+cannot be read says why and what to do: password-protected, a scan or photo, damaged, not a PDF, or not an ABSA
+statement. Checked against WCAG 2.2 AA in both apps: text contrast (a deeper clay, `--clay-deep`, carries small text
+and white button labels), 3:1 input borders, labels on every field, 24 px tap targets, and pasting allowed.
+
+Measured on a phone (step 6, 24 December 2026): a Pixel 7 profile in Chromium with the processor slowed 4 times, to
+stand in for a mid-range Android, over two network profiles. Bytes are on the wire, headers included; times run from
+the tap to the next screen being ready. Synthetic account and statement.
+
+| Step | Down | Up | Time, 3G (1.6 Mbps, 150 ms) | Time, slow 3G (400 kbps, 400 ms) |
+|---|---|---|---|---|
+| First visit, empty cache, to the welcome screen | 26.2 KB | 3.5 KB | 0.7 s | 1.8 s |
+| Repeat visit (each file revalidated: a 304 with no body) | 3.2 KB | 3.5 KB | 0.5 s | 1.4 s |
+| Create an account | 0.8 KB | 1.9 KB | 1.0 s | 1.6 s |
+| Open the authenticator setup (QR code) | 1.4 KB | 0.6 KB | 0.3 s | 0.6 s |
+| Turn the lock on with the first code | 0.9 KB | 1.2 KB | 0.9 s | 1.1 s |
+| Check a statement | 1.1 KB | + the PDF | 0.5 s | 0.7 s |
+| Save it to the ledger | 0.5 KB | + the PDF | 0.4 s | 1.0 s |
+| Your months | 0.9 KB | 0.6 KB | 0.2 s | 0.5 s |
+| Your ledger | 1.1 KB | 1.2 KB | 0.5 s | 1.0 s |
+| Change one line's category | 0.2 KB | 0.6 KB | 0.2 s | 0.5 s |
+
+A statement is sent twice, once to check and once to save, so its upload cost is twice the file's size: the test file
+is 1.9 KB, a real statement PDF is often tens to a few hundred kilobytes, and the screen shows the size before
+sending. Measuring found one fault, now fixed: the page, the colours and the logo were downloaded in full on every
+visit (12.9 KB) because those three were served without revalidation.
+
+Accessibility walkthrough (the same day, scripted in a browser, both apps): text contrast, input borders, labels and
+tap targets checked on every screen of `/app` (welcome, register, example, sign-in, home, lock, authenticator setup,
+recovery codes, statement before and after checking, months, ledger, settings) and on Streamlit's sign-in and
+register; the whole sign-up done with the keyboard alone (Tab reaches every control in order, a visible focus ring,
+Enter submits); each new screen moves focus to its heading so a screen reader announces it; errors are read out at
+once (`role="alert"`) and confirmations politely (`role="status"`); the QR code has a text alternative; decisions
+and month buttons are named groups with the chosen one exposed as pressed; and with text at 200% on a 320 px wide
+screen nothing scrolls sideways (this found two faults, now fixed: a long username and the Settings buttons). Not
+yet done: a session with a real screen reader (TalkBack, VoiceOver) and with real phones on a real network; those
+need a person and a device.
 
 ## API
 

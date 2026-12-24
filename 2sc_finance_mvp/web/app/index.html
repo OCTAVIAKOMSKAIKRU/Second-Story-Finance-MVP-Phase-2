@@ -17,6 +17,10 @@
 </header>
 
 <main id="main" tabindex="-1">
+  <div id="stepper" class="stepper" hidden>
+    <p id="stepper-text"></p>
+    <ol class="stepper-bar" aria-hidden="true"><li></li><li></li><li></li></ol>
+  </div>
   <p id="alert" class="alert" role="alert" hidden></p>
   <p id="note" class="note" role="status" hidden></p>
 
@@ -33,6 +37,8 @@
     <p class="hint" data-needs-passkey>Or your face or screen lock: whatever unlocks this phone.</p>
     <button type="button" class="btn" data-go="password">Sign in with password</button>
     <p class="switch">New here? <button type="button" class="link" data-go="register">Create an account</button></p>
+    <p class="switch">Not sure yet? <button type="button" class="link" data-action="open-example">See an example first</button></p>
+    <p class="hint">Made-up numbers, no account needed.</p>
   </section>
 
   <!-- Password sign-in -->
@@ -68,10 +74,11 @@
     <p class="lead">No second step yet. We ask for that just before your first statement.</p>
     <form data-form="register" novalidate>
       <label for="rg-user">Choose a username</label>
-      <input id="rg-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="50">
+      <input id="rg-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="50" aria-describedby="rg-user-why">
+      <p class="hint" id="rg-user-why">Only for signing in. We never ask for your email, phone number or ID number.</p>
       <label for="rg-pass">Choose a password</label>
-      <input id="rg-pass" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="72">
-      <p class="hint">8 to 72 characters. A short sentence is easy to remember and hard to guess.</p>
+      <input id="rg-pass" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="72" aria-describedby="rg-pass-why">
+      <p class="hint" id="rg-pass-why">8 to 72 characters. A short sentence is easy to remember and hard to guess. It is kept only as a one-way hash, never as you typed it.</p>
       <button class="btn primary" type="submit">Create account</button>
     </form>
     <button type="button" class="link" data-go="welcome">Back</button>
@@ -81,6 +88,7 @@
   <section data-view="lock" hidden>
     <h1>Your bank statements deserve a second lock.</h1>
     <p class="lead">Use your fingerprint, face or screen lock: the same way you unlock this phone. It takes a few seconds and uses almost no data.</p>
+    <p class="why">Why we ask: a statement shows who pays you, where you shop and what you earn. A second lock keeps that yours, even if someone learns your password.</p>
     <button type="button" class="btn primary" data-action="add-passkey" data-needs-passkey>Use fingerprint or screen lock</button>
     <p class="hint" data-no-passkey hidden>This browser cannot use a passkey. Use an authenticator app instead.</p>
     <button type="button" class="btn" data-action="start-totp">Use an authenticator app instead</button>
@@ -124,8 +132,8 @@
     <h1>Every line, checked <em>before it counts.</em></h1>
     <form data-form="check" id="st-pick">
       <label for="st-file">Your ABSA PDF statement</label>
-      <input id="st-file" name="file" type="file" accept="application/pdf,.pdf" required>
-      <p class="hint" id="st-size">Up to 10 MB. It is read on our server and kept only if you save it.</p>
+      <input id="st-file" name="file" type="file" accept="application/pdf,.pdf" required aria-describedby="st-size">
+      <p class="hint" id="st-size"></p>
       <button type="submit" class="btn primary">Check it</button>
     </form>
     <div id="st-result" hidden>
@@ -167,7 +175,7 @@
       <h2>Statements</h2>
       <p>Check an ABSA PDF statement line by line against its running balance, then save it to your ledger.</p>
       <button type="button" class="btn primary" data-action="open-statement">Check a statement</button>
-      <p class="hint">Your months and receipts are in the full app for now. <a href="/">Open the full app</a></p>
+      <p class="hint">Receipts are in the full app for now. <a href="/full/">Open the full app</a></p>
     </div>
     <div id="home-money" class="card" hidden>
       <h2>Your money</h2>
@@ -182,6 +190,7 @@
   <!-- Reflect: one month or all -->
   <section data-view="reflect" hidden>
     <h1>What it really <em>looks like.</em></h1>
+    <p id="rf-example" class="tag" hidden>Example · made-up numbers, not yours or anyone's</p>
     <div class="pills" id="rf-months" role="group" aria-label="Choose a month"></div>
     <div id="rf-income-q" class="card calm" hidden>
       <h2>No income is counted yet</h2>
@@ -194,6 +203,10 @@
     <h2 class="sub">Where it went</h2>
     <ol class="bars" id="rf-bars"></ol>
     <p class="hint" id="rf-aside"></p>
+    <div id="rf-example-cta" hidden>
+      <p class="hint">Yours looks like this once you save one ABSA statement. Every line is checked against its running balance first.</p>
+      <button type="button" class="btn primary" data-go="register">Create an account</button>
+    </div>
     <button type="button" class="link" data-action="back-home">Back</button>
   </section>
 
