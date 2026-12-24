@@ -56,6 +56,8 @@ DB_USER=...
 DB_PASS=...
 DB_NAME=...
 SS_TOTP_KEY=...
+SS_PASSKEY_RP_ID=localhost
+SS_PASSKEY_ORIGIN=http://localhost:8501
 ```
 
 `SS_TOTP_KEY` encrypts each user's authenticator key; without it nobody can sign in. Make one, separate from any
@@ -64,6 +66,10 @@ other environment's, and paste it into `.env`:
 ```bash
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
+
+`SS_PASSKEY_RP_ID` and `SS_PASSKEY_ORIGIN` name the site passkeys belong to: its domain, and the full address it is
+opened at (scheme and port included). A passkey works only on the domain it was made for, so set the real domain
+before anyone adds one. Without them, passkeys are off and the authenticator app still works.
 
 Create or update the schema (back up an existing database first), then run:
 
@@ -93,7 +99,9 @@ ledger and figures.
 
 - Lock when it matters: a new account signs in with its password and can look around, but bank data needs a second
   lock (NIST SP 800-63B-4 AAL2), asked for just before the first statement. With the lock, sign-in is the password,
-  then a 6-digit code from an authenticator app or a one-use recovery code, in the app and the API alike. A session
+  then a 6-digit code from an authenticator app or a one-use recovery code, in the app and the API alike. The API also
+  takes a passkey (fingerprint, face or screen lock) as the lock and as a sign-in on its own; the phone web app will
+  use it. A session
   ends 24 hours after sign-in, or after 1 hour unused; within the 24 hours the password alone resumes it. SMS codes
   are not offered. Details and sources: `deploy/README.md`, Session policy.
 - Sign in with `POST /api/v1/sessions`: it returns a token for `Authorization: Bearer` and sets an HttpOnly cookie.

@@ -74,6 +74,48 @@ Needs Node 24.15 or later and touches no GCP. CI runs it on every change to `war
 - No outcome stage yet: one is added only when the app records an outcome.
 - Retention values above are proposals until the owner confirms them (setup step 0).
 
+## What we know, what we assume (2026-12-24)
+
+Each line says how it was established. A proposal or assumption is not a fact about the system.
+
+**Verified in the code (read 2026-12-24, branch `claude/affectionate-darwin-hwigmx`):**
+
+- Only the Streamlit app sends events: `track()` in `2sc_finance_mvp/main.py` calls `emit()` in
+  `logic/analytics.py`. The API (`/api/v1`) records consent (`GET`/`PUT /consent`) but sends **no** events.
+- Nothing is sent unless `SS_ANALYTICS_TOPIC` and `SS_ANALYTICS_PEPPER` are both set **and** the user said yes. Neither
+  is set anywhere, and no topic exists, so no event has ever been sent.
+- Publishing is server-side, so analytics costs the user's phone no data.
+- `event_ts` is the server's clock when `emit()` runs, not the moment the user acted.
+- `account_created` is sent only when a new user says yes to the consent prompt, because sign-up happens before the
+  app can ask.
+- Since 24 Dec ("lock when it matters"), a new account can use the app with its password alone, but can't save a
+  statement until it adds the second lock. Every `statement_saved` event therefore comes from an account with the
+  lock. No event records the lock being added.
+- Each incremental run re-reads the last `lookback_days: 3` days (`workflow_settings.yaml`).
+
+**Assumed (not verified):**
+
+- That the Pub/Sub BigQuery subscription writes `event_ts` and `properties` into TIMESTAMP and JSON columns as
+  expected (setup step 8 tests it with one message).
+- That events arrive within minutes. Today that holds, because the server publishes as the user acts. It stops
+  holding once Phase 3's offline outbox queues actions on the phone (see the open questions below).
+- That the BigQuery project still holds no Finance dataset. Last checked 2026-12-22; not checked again.
+- That retention values in Layout are acceptable (proposals until the owner confirms them, setup step 0).
+
+**Open questions raised by the mobile and offline plan (owner decisions):**
+
+1. When the phone web app (Phase 2) uses the API instead of Streamlit, events stop unless the API sends them too.
+   Proposal: call the same `emit()` from the API routes that match each event. Not built.
+2. When Phase 3 adds offline queuing, an action can reach the server hours later. Then `event_ts` would be the sync
+   time, and a batch arriving more than 3 days late is missed by the lookback. Proposal: carry the action's own time
+   from the phone as a separate field, and keep `event_ts` as the time received. Not built; it needs a new allowed
+   field in the app and in `includes/finance.js`.
+3. Whether to add a `lock_added` event (activation stage), so the drop-off between registering and the first
+   statement can be measured. Not built.
+4. Bohlale AI (the planned assistant across the three products; the owner said it will keep each product's sessions
+   separate). Whether it will read anything from this warehouse is not decided. If it does, it should read only
+   `finance_marts` counts, never `finance_raw`.
+
 ## Unknown
 
 - How a user asks for the counts already sent to be deleted (the app has no request route yet).

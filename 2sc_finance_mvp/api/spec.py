@@ -69,6 +69,24 @@ SPEC = {
             "Confirm the lock with a first code: signs in with a new AAL2 token and returns 8 recovery "
             "codes, shown once", {"201": _OK("Signed in")}, op_id="confirmSecondFactor",
             body=_JSON({"code": _TEXT}, ["code"]))},
+        "/sessions/passkey/options": {"post": _op(
+            "Start a passkey sign-in, with no username: returns publicKey options for navigator.credentials.get(), "
+            "valid five minutes, once", {"200": _OK()}, auth=False, op_id="passkeySignInOptions")},
+        "/sessions/passkey": {"post": _op(
+            "Sign in with a passkey (NIST AAL2: the phone and its fingerprint, face or screen lock). Send the "
+            "credential as JSON (base64url fields)", {"201": _OK("Signed in")}, auth=False, op_id="passkeySignIn",
+            body=_JSON({"credential": {"type": "object"}}, ["credential"]))},
+        "/passkeys/options": {"post": _op(
+            "Start adding a passkey: returns publicKey options for navigator.credentials.create(), valid five "
+            "minutes, once. Accepts a password-only session", {"200": _OK()}, op_id="passkeyOptions")},
+        "/passkeys": {
+            "post": _op("Add a passkey. As the account's first lock, it signs in with a new AAL2 token and returns 8 "
+                        "recovery codes, shown once", {"201": _OK("Added")}, op_id="addPasskey",
+                        body=_JSON({"credential": {"type": "object"}, "name": _TEXT}, ["credential"])),
+            "get": _op("The account's passkeys: name, whether synced, created and last used", {"200": _OK()},
+                       op_id="listPasskeys")},
+        "/passkeys/{passkey_id}": {"delete": _op("Remove a passkey (refused with 409 last_lock if it is the only lock)",
+                                                 _NONE, params=_path_id("passkey_id"), op_id="removePasskey")},
         "/sessions/current": {"delete": _op("Sign out this session", _NONE, op_id="signOut")},
         "/transactions": {"get": _op("The ledger, newest first", {"200": _OK()}, op_id="listTransactions")},
         "/transactions/{tx_id}": {"patch": _op("Relabel one line", {"200": _OK()}, params=_path_id("tx_id"), op_id="relabelTransaction",

@@ -20,6 +20,7 @@ image (`deploy/check_image.sh` fails the build if one is), a file in git, a log 
 | `DB_PASS` | `database/engine.py` | **yes** | Secret Manager `finance-db-pass`, pinned version |
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_NAME` | `database/engine.py` | no, but not public either | service environment |
 | `SS_TOTP_KEY` | `database/second_factor.py` | **yes** | Secret Manager `finance-totp-key`, pinned version. Encrypts each user's authenticator key; without it nobody can sign in (the app fails closed) |
+| `SS_PASSKEY_RP_ID`, `SS_PASSKEY_ORIGIN` | `database/passkeys.py` | no | service environment. The site's domain (for example `finance.example.co.za`) and its full origin (`https://finance.example.co.za`). **Fix the domain before the first user adds a passkey:** passkeys work only on the domain they were made for. Unset: passkeys answer 503 and the authenticator app still works |
 | `SS_ANALYTICS_PEPPER` | `logic/analytics.py` | **yes** | Secret Manager, only when analytics is switched on (see `warehouse/setup/README.md`) |
 | `SS_ANALYTICS_TOPIC` | `logic/analytics.py` | no | service environment, only when analytics is on |
 | `PORT` | `Dockerfile` | no | set by Cloud Run |
@@ -115,7 +116,7 @@ The app never migrates by itself; it stops with an instruction if the schema is 
 gcloud run deploy finance-app --project="$PROJECT" --region="$REGION" \
   --image="$REGION-docker.pkg.dev/$PROJECT/finance/app:<tag from step 4>" \
   --service-account="finance-app@$PROJECT.iam.gserviceaccount.com" \
-  --set-env-vars="DB_HOST=<host>,DB_PORT=<port>,DB_USER=<user>,DB_NAME=<name>" \
+  --set-env-vars="DB_HOST=<host>,DB_PORT=<port>,DB_USER=<user>,DB_NAME=<name>,SS_PASSKEY_RP_ID=<domain>,SS_PASSKEY_ORIGIN=https://<domain>" \
   --set-secrets="DB_PASS=finance-db-pass:1,SS_TOTP_KEY=finance-totp-key:1" \
   --allow-unauthenticated --session-affinity --timeout=3600 \
   --min-instances=0 --max-instances=2 --memory=1Gi --cpu=1
@@ -254,7 +255,8 @@ but has no lock must add one at sign-in. Once an account has the lock, every sig
 
 | | Now | Standard |
 |---|---|---|
-| Factors | for bank data: password, then a 6-digit authenticator-app code (TOTP) or a saved recovery code. Without bank data: password alone, by the decision above | NIST AAL2 for bank data: **met** |
+| Factors | for bank data: a passkey (the phone, unlocked by fingerprint, face or screen lock; API only until the phone web app), or the password then a 6-digit authenticator-app code (TOTP) or a saved recovery code. Without bank data: password alone, by the decision above | NIST AAL2 for bank data: **met** |
+| Passkeys | user verification required on every use; no attestation asked (the phone's make and model are never collected); one-use challenges valid 5 minutes, stored as hashes; accepted only for `SS_PASSKEY_RP_ID` from `SS_PASSKEY_ORIGIN`; a signature counter that goes backwards is refused; the only lock cannot be removed | NIST 800-63B-4: synced passkeys allowed up to AAL2, phishing-resistant: **met** |
 | Absolute lifetime | 24 hours from sign-in (API: database clock; Streamlit: server clock) | NIST AAL2: SHOULD be no more than 24 hours: **met** |
 | Inactivity timeout | 1 hour; an idle session within its 24 hours resumes with the password alone | NIST AAL2: SHOULD be no more than 1 hour, and allows password-only resumption; ASVS V7.3.1: **met** |
 | Code reuse | each code accepted once (newest accepted time step stored) | NIST: "SHALL accept a given OTP only once": **met** |

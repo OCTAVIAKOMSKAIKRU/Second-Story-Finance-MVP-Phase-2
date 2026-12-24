@@ -54,15 +54,18 @@ def _conn():
 
 
 def status(user_id):
-    """{'enabled': bool, 'recovery_left': int}."""
+    """{'enabled': any second lock, 'authenticator': bool, 'passkeys': int, 'recovery_left': int}."""
     conn = _conn()
     try:
         c = conn.cursor()
         c.execute("SELECT totp_enabled_at IS NOT NULL FROM users WHERE user_id = %s", (user_id,))
         row = c.fetchone()
+        totp_on = bool(row and row[0])
+        c.execute("SELECT COUNT(*) FROM passkeys WHERE user_id = %s", (user_id,))
+        keys = int(c.fetchone()[0])
         c.execute("SELECT COUNT(*) FROM recovery_codes WHERE user_id = %s AND used_at IS NULL", (user_id,))
         left = c.fetchone()[0]
-        return {"enabled": bool(row and row[0]), "recovery_left": int(left)}
+        return {"enabled": totp_on or keys > 0, "authenticator": totp_on, "passkeys": keys, "recovery_left": int(left)}
     finally:
         conn.close()
 
@@ -94,6 +97,18 @@ def _new_recovery_code():
 def _store_recovery(cursor, user_id, code):
     cursor.execute("INSERT INTO recovery_codes (user_id, code_prefix, code_hash) VALUES (%s, %s, %s)",
                    (user_id, code[:4], bcrypt.hashpw(code.encode(), bcrypt.gensalt(rounds=10)).decode()))
+
+
+def issue_first_recovery_codes(cursor, user_id):
+    """Recovery codes for the account's first lock, passkey or authenticator. Returns the codes to show once, or []
+    when the account already has unused ones (a second lock does not replace them). Runs in the caller's transaction."""
+    cursor.execute("SELECT COUNT(*) FROM recovery_codes WHERE user_id = %s AND used_at IS NULL", (user_id,))
+    if cursor.fetchone()[0]:
+        return []
+    codes = [_new_recovery_code() for _ in range(RECOVERY_CODES)]
+    for rc in codes:
+        _store_recovery(cursor, user_id, rc)
+    return [format_recovery(rc) for rc in codes]
 
 
 def format_recovery(code):
@@ -134,11 +149,9 @@ def confirm_setup(user_id, code):
         if c.rowcount != 1:
             conn.rollback()
             return False, "Sign-in codes are already set up for this account.", []
-        codes = [_new_recovery_code() for _ in range(RECOVERY_CODES)]
-        for rc in codes:
-            _store_recovery(c, user_id, rc)
+        codes = issue_first_recovery_codes(c, user_id)
         conn.commit()
-        return True, "Sign-in codes are on.", [format_recovery(rc) for rc in codes]
+        return True, "Sign-in codes are on.", codes
     except Exception:
         conn.rollback()
         raise
@@ -147,7 +160,7 @@ def confirm_setup(user_id, code):
 
 
 def verify(user_id, code):
-    """Checks an authenticator code or a recovery code for a user with codes enabled.
+    """Checks an authenticator code, or a recovery code (which works for any account with a lock).
     Returns (ok, replacement recovery code or None). A replacement is issued only when a recovery code was used."""
     cipher = _cipher()
     if cipher is None:

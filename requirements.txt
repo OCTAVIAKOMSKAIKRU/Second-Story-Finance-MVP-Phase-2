@@ -13,6 +13,10 @@ pdfplumber>=0.11
 # is visible and a Streamlit change cannot drop them silently.
 starlette>=0.40
 python-multipart>=0.0.18
+# Sign-in's second lock: cryptography encrypts authenticator keys (database/second_factor.py); webauthn checks
+# passkeys (database/passkeys.py) and brings in cbor2, pyOpenSSL, pyasn1 and pyasn1-modules (all pinned in the lock).
+cryptography>=49
+webauthn>=3.1,<4
 
 # Receipt photo reading (optional: without these the app asks for the amount by hand).
 # pytesseract also needs the Tesseract program installed on the machine.

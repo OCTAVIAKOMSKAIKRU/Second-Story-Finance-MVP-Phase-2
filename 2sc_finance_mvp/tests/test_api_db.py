@@ -183,7 +183,7 @@ def test_sign_in_needs_a_fresh_code_once_set_up():
     r = _sign_in("aal2_t", code)
     assert r.status == 201 and r.json()["stage"] == "aal2"
     assert _sign_in("aal2_t", code).json()["error"]["code"] == "bad_code"   # a code works once
-    assert call(api, "GET", "/second-factor", headers=h).json() == {"enabled": True, "recovery_left": 8}
+    assert call(api, "GET", "/second-factor", headers=h).json() == {"enabled": True, "authenticator": True, "passkeys": 0, "recovery_left": 8}
 
 
 def test_wrong_codes_count_toward_the_lockout():

@@ -24,6 +24,7 @@ from starlette.routing import Route
 import security
 from api.spec import SPEC
 from database import db_manager as db
+from database import passkeys
 from database import second_factor as mfa
 from database.ingest import save_statement
 from database.receipts import match_receipt
@@ -293,7 +294,8 @@ def sign_in(request, data):
             security.reset_attempts(username)
             return _session_response(uid, "basic", extra={"lock_required_now": db.has_bank_data(uid)})
         if not code:
-            raise ApiError(401, "code_required", "Enter the 6-digit code from your authenticator app, or a recovery code.")
+            raise ApiError(401, "code_required", "Use your passkey, or enter the 6-digit code from your authenticator app, "
+                                                 "or a recovery code.")
         good, replacement = mfa.verify(uid, code)
     except ConnectionError:
         raise UNAVAILABLE
@@ -334,6 +336,88 @@ def confirm_second_factor(request, uid, data):
     except ConnectionError:
         raise UNAVAILABLE
     return _session_response(uid, "aal2", extra={"recovery_codes": codes})
+
+
+def _passkey_unavailable(msg):
+    if msg == passkeys.NOT_CONFIGURED:
+        raise ApiError(503, "not_configured", msg)
+    if msg == "busy":
+        raise ApiError(429, "busy", "Too many sign-ins are starting at once. Try again in a minute.")
+    raise ApiError(409, "conflict", msg)
+
+
+def passkey_options(request, uid):
+    """Options for adding a passkey (navigator.credentials.create). Valid for five minutes, once."""
+    try:
+        options, msg = passkeys.registration_options(uid)
+    except ConnectionError:
+        raise UNAVAILABLE
+    if options is None:
+        _passkey_unavailable(msg)
+    return ok({"publicKey": options})
+
+
+def add_passkey(request, uid, data):
+    """Stores the new passkey. As the account's first lock, it also ends the password-only session and signs in with a
+    new AAL2 token, and returns 8 recovery codes, shown once."""
+    credential = data.get("credential")
+    name = _str(data, "name", 60, required=False)
+    try:
+        good, msg, codes = passkeys.register(uid, credential, name)
+    except ConnectionError:
+        raise UNAVAILABLE
+    if not good:
+        if msg == passkeys.NOT_CONFIGURED:
+            _passkey_unavailable(msg)
+        raise ApiError(400, "passkey_refused", msg)
+    token, _ = _request_token(request)
+    try:
+        found = db.session_state(_token_hash(token))
+        if found and found[1] == "aal2":
+            return ok({"added": True, "recovery_codes": codes}, 201)
+        db.end_session(_token_hash(token))
+    except ConnectionError:
+        raise UNAVAILABLE
+    return _session_response(uid, "aal2", extra={"added": True, "recovery_codes": codes})
+
+
+def list_passkeys(request, uid):
+    try:
+        return ok({"passkeys": passkeys.list_for(uid)})
+    except ConnectionError:
+        raise UNAVAILABLE
+
+
+def remove_passkey(request, uid):
+    try:
+        good, msg = passkeys.remove(uid, _int_path(request, "passkey_id"))
+    except ConnectionError:
+        raise UNAVAILABLE
+    if not good:
+        raise ApiError(404, "not_found", "No such passkey.") if msg == "not_found" else ApiError(409, "last_lock", msg)
+    return Response(status_code=204)
+
+
+def passkey_sign_in_options(request):
+    """Options for signing in with a passkey, with no username: the phone offers this site's passkeys."""
+    try:
+        options, msg = passkeys.sign_in_options()
+    except ConnectionError:
+        raise UNAVAILABLE
+    if options is None:
+        _passkey_unavailable(msg)
+    return ok({"publicKey": options})
+
+
+def passkey_sign_in(request, data):
+    """Signs in with a passkey alone: the phone, and the fingerprint, face or screen lock that unlocks it (NIST AAL2)."""
+    try:
+        uid = passkeys.sign_in(data.get("credential"))
+    except ConnectionError:
+        raise UNAVAILABLE
+    if uid is None:
+        raise ApiError(401, "passkey_refused", passkeys.FAILED)
+    return _session_response(uid, "aal2")
 
 
 def second_factor_status(request, uid):
@@ -549,6 +633,12 @@ ROUTES = [
     Route("/second-factor", endpoint(second_factor_status, auth="basic"), methods=["GET"]),
     Route("/second-factor", endpoint(begin_second_factor, auth="basic"), methods=["POST"]),
     Route("/second-factor/confirm", endpoint(confirm_second_factor, auth="basic", reader=read_json), methods=["POST"]),
+    Route("/sessions/passkey/options", endpoint(passkey_sign_in_options, auth=False), methods=["POST"]),
+    Route("/sessions/passkey", endpoint(passkey_sign_in, auth=False, reader=read_json), methods=["POST"]),
+    Route("/passkeys/options", endpoint(passkey_options, auth="basic"), methods=["POST"]),
+    Route("/passkeys", endpoint(add_passkey, auth="basic", reader=read_json), methods=["POST"]),
+    Route("/passkeys", endpoint(list_passkeys), methods=["GET"]),
+    Route("/passkeys/{passkey_id}", endpoint(remove_passkey), methods=["DELETE"]),
     Route("/transactions", endpoint(transactions), methods=["GET"]),
     Route("/transactions/{tx_id}", endpoint(relabel, reader=read_json), methods=["PATCH"]),
     Route("/summary", endpoint(summary), methods=["GET"]),
