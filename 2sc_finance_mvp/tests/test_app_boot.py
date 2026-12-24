@@ -10,7 +10,10 @@ def _restore_modules():
     """Stubs replace real modules only for the test that made them; later test files get the real ones back."""
     saved = dict(sys.modules)
     yield
-    for name in [n for n in sys.modules if n not in saved]: del sys.modules[name]
+    # Forget the app's own modules and the stubs a test imported, so none keeps a stub. Keep new library modules
+    # (numpy, pandas, pyarrow ...): they never import the stubs, and compiled ones cannot be loaded twice in a process.
+    def first_party(m): f = getattr(m, "__file__", None); return not f or os.path.abspath(f).startswith(ROOT + os.sep)
+    for name in [n for n in sys.modules if n not in saved and first_party(sys.modules[n])]: del sys.modules[name]
     sys.modules.update(saved)
     for name in STUBBED:  # put back the real submodule on its package too
         parent, _, child = name.rpartition(".")
