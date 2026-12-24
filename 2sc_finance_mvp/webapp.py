@@ -15,7 +15,7 @@ from starlette.middleware import Middleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import FileResponse
 from starlette.routing import Mount, Route
-from starlette.staticfiles import StaticFiles
+from starlette.staticfiles import NotModifiedResponse, StaticFiles
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(ROOT, "web", "app")
@@ -53,8 +53,13 @@ class SecurityHeaders:
 
 
 def _file(path, media_type=None):
+    """One file, revalidated like the StaticFiles mount: an unchanged file is a 304 with no body. A bare FileResponse
+    ignores If-None-Match, so the page, colours and logo used to download in full on every visit."""
     async def handler(request):
-        return FileResponse(path, media_type=media_type)
+        response = FileResponse(path, media_type=media_type, stat_result=os.stat(path))
+        if StaticFiles.is_not_modified(None, response.headers, request.headers):
+            return NotModifiedResponse(response.headers)
+        return response
     return handler
 
 

@@ -8,7 +8,7 @@ body{margin:0;background:var(--cream);color:var(--ink);font:400 1rem/1.55 system
 .logo{display:block;height:3.5rem;width:auto}
 .eyebrow{margin:.75rem 0 0;font:400 .72rem/1.4 ui-monospace,Menlo,monospace;letter-spacing:.16em;text-transform:uppercase;color:var(--clay-deep)}
 main{padding-bottom:3rem;outline:none}
-h1{font-size:1.85rem;line-height:1.12;letter-spacing:-.03em;color:var(--dark);margin:1.5rem 0 .75rem;font-weight:800}
+h1{overflow-wrap:anywhere;font-size:1.85rem;line-height:1.12;letter-spacing:-.03em;color:var(--dark);margin:1.5rem 0 .75rem;font-weight:800}
 h1 em,h2 em{font:italic 300 1.06em Georgia,'Times New Roman',serif;color:var(--clay);letter-spacing:0}
 h2{font-size:1.15rem;line-height:1.25;margin:0 0 .4rem;color:var(--dark)}
 .lead{font-size:1.05rem;color:var(--muted);margin:0 0 1.25rem}
@@ -78,7 +78,7 @@ h2.sub{margin:1.5rem 0 .5rem}
 .saving{font-size:.8rem;color:var(--muted)}
 .plain{list-style:none;padding:0;margin:.25rem 0 0}.plain li{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.5rem 0;border-bottom:1px solid var(--line)}
 .plain .link{margin:0;min-height:2.75rem}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}.two .btn{margin-top:.5rem}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.5rem}.two .btn{margin-top:.5rem}
 .card.calm{background:var(--hit);border-color:var(--line)}
 .card.calm h2{margin-bottom:.5rem}.card.calm p{color:var(--ink)}
 .warn{margin:1rem 0 0;padding:.8rem 1rem;border-left:3px solid var(--clay);background:#fff;border-radius:.4rem;font-size:.92rem;color:var(--ink)}
