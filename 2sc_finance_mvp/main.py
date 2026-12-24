@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import time
 import pandas as pd
 import streamlit as st
@@ -11,7 +12,7 @@ from database.db_manager import (init_db, login_user, register_user, get_user_tr
                                  get_document_by_hash, delete_document_bundle, rename_document, update_mysql_records,
                                  get_user_rules, list_user_rules, preview_rule, remember_rule, delete_user_rule,
                                  get_consent, record_consent)
-from database.ingest import save_statement
+from database.ingest import save_statement, describe_failure
 from database.receipts import match_receipt
 from security import is_locked, record_failure, reset_attempts
 from database import second_factor as mfa
@@ -210,7 +211,7 @@ def setup_step():
 def show_codes():
     """Recovery codes, shown once: they are stored only as hashes and cannot be shown again."""
     codes = st.session_state.show_codes
-    brand_header("Save your recovery codes.", "Each one signs you in once if your phone is lost. "
+    brand_header("Save your recovery codes.", "Each one signs you in once if you lose this device. "
                  "Write them down or keep them somewhere safe: they will not be shown again.")
     st.code("\n".join(codes), language=None)
     if st.button("I have saved them", type="primary"): st.session_state.show_codes = None; st.rerun()
@@ -278,6 +279,10 @@ if st.session_state.locking: setup_step(); st.stop()
 uid = st.session_state.user_id
 sidebar_logo(); st.sidebar.markdown(f"**User:** {st.session_state.username}")
 if st.sidebar.button("Logout"): sign_out()
+if st.session_state.locked and st.sidebar.button("New recovery codes", help="Lost them, or someone else saw them? "
+                                                 "Every old code stops working at once."):
+    new_codes = mfa.replace_recovery_codes(uid)
+    if new_codes: st.session_state.show_codes = new_codes; st.rerun()
 if not st.session_state.consent_loaded:  # once per session; decide_consent keeps it current afterwards
     st.session_state.update(consent=get_consent(uid, PURPOSE), consent_loaded=True)
 rules = get_user_rules(uid)  # this user's personal rules only; never a shared file
@@ -371,7 +376,8 @@ with t_check:
                     pend["replaces"] = None
                 try:
                     out = save_statement(uid, pend["name"], f"Statement: {span}", pend["hash"], clean)
-                except Exception:
+                except Exception as e:
+                    logging.getLogger("ss.finance").error("statement save failed: %s", describe_failure(e))
                     fail("The statement could not be saved. " + ("The old copy was already removed: press Save again to store the fresh read."
                          if replaced else "Nothing was stored, so you can try again."))
                 else:

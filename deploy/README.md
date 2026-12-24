@@ -255,11 +255,12 @@ but has no lock must add one at sign-in. Once an account has the lock, every sig
 
 | | Now | Standard |
 |---|---|---|
-| Factors | for bank data: a passkey (the phone, unlocked by fingerprint, face or screen lock; API only until the phone web app), or the password then a 6-digit authenticator-app code (TOTP) or a saved recovery code. Without bank data: password alone, by the decision above | NIST AAL2 for bank data: **met** |
+| Factors | for bank data: a passkey (the phone, unlocked by fingerprint, face or screen lock; API and the phone web app at `/app`), or the password then a 6-digit authenticator-app code (TOTP) or a saved recovery code. Without bank data: password alone, by the decision above | NIST AAL2 for bank data: **met** |
 | Passkeys | user verification required on every use; no attestation asked (the phone's make and model are never collected); one-use challenges valid 5 minutes, stored as hashes; accepted only for `SS_PASSKEY_RP_ID` from `SS_PASSKEY_ORIGIN`; a signature counter that goes backwards is refused; the only lock cannot be removed | NIST 800-63B-4: synced passkeys allowed up to AAL2, phishing-resistant: **met** |
 | Absolute lifetime | 24 hours from sign-in (API: database clock; Streamlit: server clock) | NIST AAL2: SHOULD be no more than 24 hours: **met** |
 | Inactivity timeout | 1 hour; an idle session within its 24 hours resumes with the password alone | NIST AAL2: SHOULD be no more than 1 hour, and allows password-only resumption; ASVS V7.3.1: **met** |
 | Code reuse | each code accepted once (newest accepted time step stored) | NIST: "SHALL accept a given OTP only once": **met** |
+| Recovery codes | 8 codes of 100 bits, stored as bcrypt hashes, each used once and replaced on use; the owner can replace all of them at once, only when signed in with the lock (`POST /second-factor/recovery-codes`, or "New recovery codes" in the app): old codes are marked used, in one transaction | Lost or exposed codes can be cancelled by the owner without the operator: **met** |
 | Authenticator key | encrypted with `SS_TOTP_KEY` (Fernet), kept outside the database | NIST: "SHALL be strongly protected against unauthorized disclosure": **met** |
 | Recovery codes | 8, 100 bits each, bcrypt hashes only, one use, a replacement issued on use | NIST: at least 64 bits, hashed, invalidated and replaced on use: **met** |
 | Wrong codes | count toward the same 5-in-5-minutes lockout as wrong passwords | NIST: rate limiting required: **met** |
@@ -308,6 +309,11 @@ Open owner decisions:
   there is, it is a manual, identity-checked reset by the operator (clear `totp_*` for that user and delete their
   `recovery_codes`), which itself needs a written procedure.
 - Rotating `SS_TOTP_KEY` needs a re-encryption step, not built.
+
+Account isolation check: `deploy/isolation_check.sql` is read-only and returns counts only (no usernames, amounts or
+descriptions). Every row should show 0 violations: unique usernames and passkeys, every statement line in a
+statement of the same account, every receipt match within one account, no rows without an owner, and unused
+recovery codes only on accounts with a lock. Run it after each migration and before each release.
 
 ## Rollback and undo
 

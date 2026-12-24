@@ -89,7 +89,19 @@ photos also needs the Tesseract program; without it the app asks for the amount 
 Measured on a phone profile with an empty cache: the first visit downloads about 1.2 MB (it was 3.2 MB before
 `serve.py` compressed Streamlit's files), and a repeat visit about 1 KB plus the live connection, because those files
 are cached for a year. The app still needs a connection for every action; offline use with queued changes is the
-planned web app (option B), which will use the API below. The web app is not built yet.
+planned web app (option B), which will use the API below.
+
+The phone web app is at `/app` (`webapp.py`, files in `web/app/`). It is being built in steps; so far it covers
+registering, signing in and the second lock:
+
+- sign-in with a fingerprint, face or screen lock (a passkey), with no username to type;
+- password sign-in, then a code or a recovery code;
+- adding the lock, passkey first, with the authenticator app as the fallback.
+
+Statements come next; until then it links to the full app. It is plain HTML, CSS and JavaScript with system fonts,
+and its first visit downloads about 13 KB (measured: 12.7 KB compressed, logo included). It talks only to the API on
+the same address and keeps no token: the session is the API's HttpOnly cookie. Its Content-Security-Policy allows
+only its own files.
 
 ## API
 
@@ -100,8 +112,9 @@ ledger and figures.
 - Lock when it matters: a new account signs in with its password and can look around, but bank data needs a second
   lock (NIST SP 800-63B-4 AAL2), asked for just before the first statement. With the lock, sign-in is the password,
   then a 6-digit code from an authenticator app or a one-use recovery code, in the app and the API alike. The API also
-  takes a passkey (fingerprint, face or screen lock) as the lock and as a sign-in on its own; the phone web app will
-  use it. A session
+  takes a passkey (fingerprint, face or screen lock) as the lock and as a sign-in on its own, and so does the phone web
+  app. Signed in with the lock, you can replace your recovery codes (if they were lost, or someone else saw them):
+  every old code stops working at once. A session
   ends 24 hours after sign-in, or after 1 hour unused; within the 24 hours the password alone resumes it. SMS codes
   are not offered. Details and sources: `deploy/README.md`, Session policy.
 - Sign in with `POST /api/v1/sessions`: it returns a token for `Authorization: Bearer` and sets an HttpOnly cookie.

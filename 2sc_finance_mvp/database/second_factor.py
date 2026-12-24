@@ -111,6 +111,32 @@ def issue_first_recovery_codes(cursor, user_id):
     return [format_recovery(rc) for rc in codes]
 
 
+def replace_recovery_codes(user_id):
+    """New recovery codes, for codes lost or seen by someone else: every unused code stops working and eight new
+    ones are returned, to show once. In one transaction, so a failure leaves the old codes as they were. Returns []
+    for an account with no lock (its codes would let nobody in). Old codes are marked used, not deleted."""
+    conn = _conn()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT totp_enabled_at IS NOT NULL OR EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.user_id) "
+                  "FROM users u WHERE u.user_id = %s FOR UPDATE", (user_id,))
+        row = c.fetchone()
+        if not row or not row[0]:
+            conn.rollback()
+            return []
+        c.execute("UPDATE recovery_codes SET used_at = NOW() WHERE user_id = %s AND used_at IS NULL", (user_id,))
+        codes = [_new_recovery_code() for _ in range(RECOVERY_CODES)]
+        for rc in codes:
+            _store_recovery(c, user_id, rc)
+        conn.commit()
+        return [format_recovery(rc) for rc in codes]
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def format_recovery(code):
     return "-".join(code[i:i + 4] for i in range(0, len(code), 4))
 

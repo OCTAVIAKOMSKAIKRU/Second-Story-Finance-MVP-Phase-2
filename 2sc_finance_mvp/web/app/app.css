@@ -1,0 +1,42 @@
+/* Second Story Finance, phone web app. Colours come from tokens.css. System fonts only: no font download. */
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--cream);color:var(--ink);font:400 1rem/1.55 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.top,main{max-width:30rem;margin:0 auto;padding:0 1.25rem}
+.top{padding-top:1.5rem}
+.logo{display:block;height:3.5rem;width:auto}
+.eyebrow{margin:.75rem 0 0;font:400 .72rem/1.4 ui-monospace,Menlo,monospace;letter-spacing:.16em;text-transform:uppercase;color:var(--clay)}
+main{padding-bottom:3rem;outline:none}
+h1{font-size:1.85rem;line-height:1.12;letter-spacing:-.03em;color:var(--dark);margin:1.5rem 0 .75rem;font-weight:800}
+h1 em,h2 em{font:italic 300 1.06em Georgia,'Times New Roman',serif;color:var(--clay);letter-spacing:0}
+h2{font-size:1.15rem;line-height:1.25;margin:0 0 .4rem;color:var(--dark)}
+.lead{font-size:1.05rem;color:var(--muted);margin:0 0 1.25rem}
+.muted,.hint{color:var(--muted)}
+.hint{font-size:.9rem;margin:.4rem 0 1rem}
+label{display:block;font-weight:600;margin:1rem 0 .35rem;color:var(--dark)}
+input{display:block;width:100%;min-height:3rem;padding:.7rem .9rem;font:inherit;font-size:1.05rem;color:var(--ink);
+  background:#fff;border:1px solid rgba(51,59,48,.35);border-radius:.6rem}
+input:focus{border-color:var(--dark)}
+.btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:3.25rem;margin:.75rem 0 0;padding:0 1.25rem;
+  font:400 .78rem/1.2 ui-monospace,Menlo,monospace;letter-spacing:.1em;text-transform:uppercase;text-decoration:none;text-align:center;
+  border-radius:99px;border:1px solid rgba(51,59,48,.35);background:#fff;color:var(--dark);cursor:pointer}
+.btn.primary{background:var(--clay);border-color:var(--clay);color:#fff}
+.btn:active{transform:translateY(1px)}
+.btn[disabled]{opacity:.55;cursor:wait}
+.link{display:inline-block;margin:1.25rem 0 0;padding:.5rem 0;min-height:2.75rem;font:inherit;color:var(--dark);
+  background:none;border:0;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.switch{margin:1.25rem 0 0}.switch .link{margin:0;padding:0 .2rem}
+:focus-visible{outline:2px solid var(--clay);outline-offset:3px}
+.alert,.note{margin:1rem 0 0;padding:.8rem 1rem;border-radius:.6rem}
+.alert{background:var(--bad);color:var(--neg);border:1px solid rgba(143,58,28,.25)}
+.note{background:var(--hit);color:var(--dark);border:1px solid var(--line)}
+.card{background:#fff;border:1px solid var(--line);border-radius:1rem;padding:1.1rem 1.1rem 1.25rem;margin:1rem 0}
+.card p{margin:0 0 .25rem;color:var(--muted)}
+.steps{padding-left:1.25rem;margin:0}.steps li{margin:0 0 1.25rem}.steps li::marker{font-weight:700;color:var(--clay)}
+.key,.codes{display:block;margin:.75rem 0 0;padding:.9rem 1rem;background:var(--soft);border-radius:.6rem;
+  font:400 1.05rem/1.7 ui-monospace,Menlo,monospace;letter-spacing:.06em;overflow-wrap:anywhere;user-select:all}
+.codes{white-space:pre-wrap}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+h1[tabindex="-1"]:focus{outline:none}

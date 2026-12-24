@@ -134,6 +134,9 @@ def _sign_in(phone, **kw):
 
 def test_a_first_passkey_is_the_lock_and_signs_in_alone():
     h = _basic("pk_first")
+    cur = call(api, "GET", "/sessions/current", headers=h).json()
+    assert cur == {"username": "pk_first", "stage": "basic", "lock_required_now": False,
+                   "lock": {"enabled": False, "authenticator": False, "passkeys": 0, "recovery_left": 0}}
     phone = Phone()
     r = call(api, "POST", "/passkeys/options", headers=h)
     pk = r.json()["publicKey"]
@@ -147,6 +150,8 @@ def test_a_first_passkey_is_the_lock_and_signs_in_alone():
     assert call(api, "GET", "/transactions", headers=h).status == 401   # the password-only session ended
     new = {"authorization": f"Bearer {r.json()['token']}"}
     assert call(api, "GET", "/transactions", headers=new).status == 200
+    cur = call(api, "GET", "/sessions/current", headers=new).json()
+    assert cur["username"] == "pk_first" and cur["stage"] == "aal2" and cur["lock"]["passkeys"] == 1
     st = call(api, "GET", "/second-factor", headers=new).json()
     assert st == {"enabled": True, "authenticator": False, "passkeys": 1, "recovery_left": 8}
 
@@ -259,3 +264,42 @@ def test_without_configuration_passkeys_say_so(monkeypatch):
     assert r.status == 503 and r.json()["error"]["code"] == "not_configured"
     h = _basic("pk_unset")
     assert call(api, "POST", "/passkeys/options", headers=h).status == 503
+
+
+
+def _uid(name):
+    return _sql("SELECT user_id FROM users WHERE username = %s", name)[0][0]
+
+
+def test_replacing_recovery_codes_needs_the_lock_and_cancels_every_old_code():
+    from database import second_factor as mfa
+    h = _basic("pk_codes")
+    assert call(api, "POST", "/second-factor/recovery-codes", headers=h).status == 403      # password alone: no
+    r = _add(Phone(), h)
+    assert r.status == 201, r.body
+    old = r.json()["recovery_codes"]
+    full = {"authorization": f"Bearer {r.json()['token']}"}
+    r = call(api, "POST", "/second-factor/recovery-codes", headers=full)
+    assert r.status == 201, r.body
+    new = r.json()["recovery_codes"]
+    assert len(set(new)) == 8 and not set(new) & set(old)
+    assert call(api, "GET", "/second-factor", headers=full).json()["recovery_left"] == 8
+    uid = _uid("pk_codes")
+    assert all(mfa.verify(uid, c) == (False, None) for c in old)                           # every old code: dead
+    ok_, replacement = mfa.verify(uid, new[0])
+    assert ok_ and replacement
+    assert mfa.verify(uid, new[0]) == (False, None)                                        # each new one: once
+
+
+def test_replacing_codes_touches_only_the_callers_account():
+    from database import second_factor as mfa
+    a, b = _basic("pk_iso_a"), _basic("pk_iso_b")
+    ra, rb = _add(Phone(), a), _add(Phone(), b)
+    b_codes = rb.json()["recovery_codes"]
+    r = call(api, "POST", "/second-factor/recovery-codes", headers={"authorization": f"Bearer {ra.json()['token']}"})
+    assert r.status == 201
+    assert not set(r.json()["recovery_codes"]) & set(b_codes)
+    assert mfa.verify(_uid("pk_iso_b"), b_codes[0])[0]          # B's codes still work after A replaced theirs
+    assert mfa.replace_recovery_codes(_uid("pk_iso_a") + 10**6) == []   # no such account: nothing issued
+    _basic("pk_nolock")
+    assert mfa.replace_recovery_codes(_uid("pk_nolock")) == []         # no lock: no codes

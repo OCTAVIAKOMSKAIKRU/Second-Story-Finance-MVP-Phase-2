@@ -36,6 +36,7 @@ button, select { font: inherit; }
 .sv { margin-left: 8px; font: 400 10px var(--mono); color: var(--muted); }
 .tag { font: 400 9px var(--mono); letter-spacing: .1em; text-transform: uppercase; background: var(--sage); color: var(--dark); border-radius: 99px; padding: 3px 9px; margin-left: 6px; white-space: nowrap; }
 .bts { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 18px; align-items: center; }
+.bts.top { margin: 16px 0 6px; } .bts.top .btn { min-width: min(100%, 320px); }
 .btn { position: relative; overflow: hidden; isolation: isolate; display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 14px 26px;
   border-radius: 99px; border: 0; background: var(--clay); color: #fff; font: 400 11px var(--mono); letter-spacing: .1em; text-transform: uppercase; cursor: pointer; transition: transform .2s; }
 .btn:before { content: ""; position: absolute; inset: 0; background: var(--dark); transform: translateX(-101%); transition: transform .35s var(--ease); z-index: -1; }

@@ -307,6 +307,19 @@ def sign_in(request, data):
     return _session_response(uid, "aal2", extra=extra)
 
 
+def replace_recovery_codes(request, uid):
+    """New recovery codes; every unused old one stops working. Needs a session with the second lock (AAL2), so a
+    password alone cannot take over recovery."""
+    try:
+        codes = mfa.replace_recovery_codes(uid)
+    except ConnectionError:
+        raise UNAVAILABLE
+    if not codes:
+        raise ApiError(409, "conflict", "Add the second lock first.")
+    log.info("recovery codes replaced", extra={"user_id": uid})
+    return ok({"recovery_codes": codes}, 201)
+
+
 def begin_second_factor(request, uid):
     """Starts setting up the second lock: returns the authenticator key, once. For an account with no lock yet."""
     try:
@@ -370,15 +383,28 @@ def add_passkey(request, uid, data):
         if msg == passkeys.NOT_CONFIGURED:
             _passkey_unavailable(msg)
         raise ApiError(400, "passkey_refused", msg)
-    token, _ = _request_token(request)
     try:
-        found = db.session_state(_token_hash(token))
-        if found and found[1] == "aal2":
+        if _session_stage(request) == "aal2":
             return ok({"added": True, "recovery_codes": codes}, 201)
-        db.end_session(_token_hash(token))
+        db.end_session(_token_hash(_request_token(request)[0]))
     except ConnectionError:
         raise UNAVAILABLE
     return _session_response(uid, "aal2", extra={"added": True, "recovery_codes": codes})
+
+
+def _session_stage(request):
+    """The stage of the caller's own session ('basic' or 'aal2'). Call only after _current_user accepted it."""
+    found = db.session_state(_token_hash(_request_token(request)[0]))
+    return found[1] if found else None
+
+
+def current_session(request, uid):
+    """Who is signed in, the session's stage, and the account's locks; no bank data. Lets a client pick its screen."""
+    try:
+        return ok({"username": db.username_of(uid), "stage": _session_stage(request), "lock": mfa.status(uid),
+                   "lock_required_now": db.has_bank_data(uid)})
+    except ConnectionError:
+        raise UNAVAILABLE
 
 
 def list_passkeys(request, uid):
@@ -629,10 +655,12 @@ ROUTES = [
     Route("/openapi.json", endpoint(openapi, auth=False), methods=["GET"]),
     Route("/users", endpoint(register, auth=False, reader=read_json), methods=["POST"]),
     Route("/sessions", endpoint(sign_in, auth=False, reader=read_json), methods=["POST"]),
+    Route("/sessions/current", endpoint(current_session, auth="basic"), methods=["GET"]),
     Route("/sessions/current", endpoint(sign_out, auth="basic"), methods=["DELETE"]),
     Route("/second-factor", endpoint(second_factor_status, auth="basic"), methods=["GET"]),
     Route("/second-factor", endpoint(begin_second_factor, auth="basic"), methods=["POST"]),
     Route("/second-factor/confirm", endpoint(confirm_second_factor, auth="basic", reader=read_json), methods=["POST"]),
+    Route("/second-factor/recovery-codes", endpoint(replace_recovery_codes), methods=["POST"]),
     Route("/sessions/passkey/options", endpoint(passkey_sign_in_options, auth=False), methods=["POST"]),
     Route("/sessions/passkey", endpoint(passkey_sign_in, auth=False, reader=read_json), methods=["POST"]),
     Route("/passkeys/options", endpoint(passkey_options, auth="basic"), methods=["POST"]),
