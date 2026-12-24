@@ -92,6 +92,19 @@ def test_a_replace_is_all_or_nothing(users):
     out = save_statement(a, "m.pdf", "m", "m" * 64, _rows(("2030-04-01", "SYNTHETIC MINE AGAIN", -10.0, 90.0)), replaces=mine)
     assert out["inserted"] == 1 and [t["description"] for t in db.get_user_transactions(a)] == ["SYNTHETIC MINE AGAIN"]
 
+def test_setup_keeps_the_key_already_scanned(users):
+    """Refreshing the setup screen must not replace the key on the phone: the same key comes back until confirmed."""
+    from database import second_factor as mfa
+    from logic import totp
+    db.register_user("scan_a", "scan-a-password"); uid = db.login_user("scan_a", "scan-a-password")
+    k1, _ = mfa.begin_setup(uid)
+    k2, _ = mfa.begin_setup(uid)                       # e.g. the page was refreshed after scanning
+    assert k1 and k1 == k2
+    good, _, codes = mfa.confirm_setup(uid, totp.code_at(k1, totp.current_step()))
+    assert good and len(codes) == 8
+    k3, msg = mfa.begin_setup(uid)
+    assert k3 is None and "already set up" in msg
+
 def test_credentials_are_validated(users):
     assert db.register_user("x" * 60, "long-enough-pw")[0] is False
     assert db.register_user("ok_name", "short")[0] is False

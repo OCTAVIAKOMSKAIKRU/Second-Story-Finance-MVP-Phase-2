@@ -71,15 +71,22 @@ def status(user_id):
 
 
 def begin_setup(user_id):
-    """Stores a new, not yet confirmed, authenticator key and returns it (base32) to show once. Refused when the user
-    already has a confirmed one. Returns (key or None, message)."""
+    """The authenticator key to add to the phone, not yet confirmed. Refused when the user already has a confirmed one.
+    While setup is unfinished the same key is returned again (a page refresh or a second visit must not replace the
+    key already scanned into the app, or none of its codes would match); a new key is made only when there is none
+    or the stored one cannot be decrypted. Returns (key or None, message)."""
     cipher = _cipher()
     if cipher is None:
         return None, NOT_CONFIGURED
-    secret = totp.new_secret()
     conn = _conn()
     try:
         c = conn.cursor()
+        pending, enabled, _ = _secret(c, user_id, cipher)
+        if enabled:
+            return None, "Sign-in codes are already set up for this account."
+        if pending:
+            return pending, "Started."
+        secret = totp.new_secret()
         c.execute("UPDATE users SET totp_secret_enc = %s, totp_last_step = NULL "
                   "WHERE user_id = %s AND totp_enabled_at IS NULL", (cipher.encrypt(secret.encode()).decode(), user_id))
         conn.commit()
