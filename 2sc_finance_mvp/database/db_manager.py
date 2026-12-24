@@ -73,7 +73,7 @@ def get_db_connection():
 
 # The schema is owned by Alembic (alembic.ini, migrations/). The app never changes it; it only checks the version.
 # Must equal the newest migration's revision (tests/test_migrations.py checks it).
-SCHEMA_REVISION = "0003_passkeys"
+SCHEMA_REVISION = "0004_per_account_tx_unique"
 UPGRADE_HELP = "From the 2sc_finance_mvp folder run: alembic upgrade head (back up the database first)."
 
 def schema_revision():

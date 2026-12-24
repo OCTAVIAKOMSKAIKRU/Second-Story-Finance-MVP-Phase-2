@@ -17,6 +17,8 @@ python-multipart>=0.0.18
 # passkeys (database/passkeys.py) and brings in cbor2, pyOpenSSL, pyasn1 and pyasn1-modules (all pinned in the lock).
 cryptography>=49
 webauthn>=3.1,<4
+# Draws the authenticator setup QR code on the server (logic/totp.py): pure Python, no dependencies, BSD licence.
+segno>=1.6,<2
 
 # Receipt photo reading (optional: without these the app asks for the amount by hand).
 # pytesseract also needs the Tesseract program installed on the machine.

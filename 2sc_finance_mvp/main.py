@@ -17,12 +17,29 @@ from database.receipts import match_receipt
 from security import is_locked, record_failure, reset_attempts
 from database import second_factor as mfa
 from database.db_manager import SESSION_MAX_S, SESSION_IDLE_S, has_bank_data  # NIST AAL2 limits, as the API's
-from logic import totp
+from logic import totp, diagnostics
 from ui.theme import apply_theme, brand_header, sidebar_logo, section, empty
 from ui.components import review_ledger, saved_ledger, reflect
 
 st.set_page_config(page_title="Second Story Finance", layout="wide")
 apply_theme()
+
+def diagnostics_panel():
+    """Internal testing only (SS_DIAGNOSTICS=1, never on Cloud Run): the newest warnings and errors, redacted, each
+    with its likely cause and fix. Shown before anything can stop the page, so a database failure appears too."""
+    if not diagnostics.enabled(): return
+    diagnostics.install()
+    events = diagnostics.recent()
+    with st.sidebar.expander(f"Diagnostics · testing only ({len(events)})", expanded=bool(events) and events[0]["level"] != "WARNING"):
+        st.caption("Warnings and errors from this app, newest first, with codes, keys, amounts and names removed. "
+                   f"Also in {diagnostics.LOG_FILE}; summary: python -m logic.diagnostics")
+        if not events: st.caption("Nothing logged yet.")
+        for e in events[:20]:
+            st.text(f"{e['time']} {e['level']} {e['source']}\n{e['message']}")
+            if e["fix"]: st.markdown(f"**Likely cause:** {e['cause']}  \n**Fix:** {e['fix']}")
+            else: st.caption("No known fix yet: send this line to the developer.")
+
+diagnostics_panel()
 UPLOAD, CHECK, REFLECT, RECONCILE, VAULT = TABS = ["1 · Upload", "2 · Check", "3 · Reflect", "4 · Reconcile", "5 · Vault"]
 DEFAULTS = dict(user_id=None, username=None, pending=None, flash=None, goto=None, db_ready=False, up_nonce=0, rc_nonce=0, err=None, epoch=0, teach=None, asked=(),
                 anon_id=new_anonymous_id(), consent=None, consent_loaded=False, new_account=False,
@@ -156,9 +173,22 @@ def password_step(u, p):
     if not uid_: record_failure(u); st.error("Invalid username or password")
     return uid_
 
+REFUSED = {
+    "already_used": "That code was just used. Wait for the next one in your authenticator app, then enter it once.",
+    "wrong_code": "That code is not right. Use the newest code from the entry for this account in your authenticator "
+                  "app (it shows the username), or one of your recovery codes.",
+    "clock_off": "That code belongs to a different time. Set your phone and this computer to set the time "
+                 "automatically, then try the newest code.",
+    "no_lock": "This account has no code lock yet. Go back and sign in again to add one.",
+    "key_unreadable": "Sign-in codes cannot be checked on this server right now (its key has changed). Use a "
+                      "recovery code, or contact support.",
+    "not_configured": "Sign-in codes are not configured on this server. Contact support.",
+    "recovery_not_found": "That recovery code is not right, or was already used.",
+}
+
 def code_step():
     """Second factor for an account that has one: an authenticator code or a recovery code."""
-    brand_header("One more step.", "Enter the 6-digit code from your authenticator app, or one of your recovery codes.")
+    brand_header("One more step.", "Enter the 6-digit code from your authenticator app, or one of your recovery codes.", narrow=True)
     with st.form("code"):
         c = st.text_input("Code", max_chars=24, autocomplete="one-time-code")
         go = st.form_submit_button("Continue", type="primary")
@@ -167,7 +197,11 @@ def code_step():
         name = st.session_state.pending_name
         if is_locked(name): st.error("Too many attempts. Please wait five minutes."); return
         good, replacement = mfa.verify(st.session_state.pending_uid, c)
-        if not good: record_failure(name); st.error("That code is not right, or was already used. Try the newest code."); return
+        if not good:
+            record_failure(name)
+            why = mfa.why_refused(st.session_state.pending_uid, c)
+            logging.getLogger("ss.finance").warning("sign-in code refused: reason=%s", why)
+            st.error(REFUSED.get(why, REFUSED["wrong_code"])); return
         reset_attempts(name)
         signed_in(st.session_state.pending_uid, name, locked=True)
         if replacement: st.session_state.show_codes = [replacement]
@@ -175,19 +209,27 @@ def code_step():
 
 def setup_step():
     """Adding the second lock: an authenticator app. Its key is shown once, then confirmed with a first code."""
-    brand_header(LOCK_LINE, "Add a code from an authenticator app on your phone. It works offline and uses no data.")
+    brand_header(LOCK_LINE, "Add a code from an authenticator app on your phone. It works offline and uses no data.", narrow=True)
     uid_ = st.session_state.user_id or st.session_state.pending_uid
     name = st.session_state.username or st.session_state.pending_name
+    if mfa.status(uid_)["authenticator"]:   # finished meanwhile (another tab, a double submit): never show a live key
+        st.session_state.update(user_id=None, locking=False, setup_secret=None, auth_stage="code", pending_uid=uid_,
+                                pending_name=name, flash="The lock is already on for this account. "
+                                                         "Enter the newest code from your authenticator app.")
+        st.rerun()
     if not st.session_state.setup_secret:
         secret, msg = mfa.begin_setup(uid_)
         if not secret: st.error(msg); return
         st.session_state.setup_secret = secret
     secret = st.session_state.setup_secret
     st.markdown("**1. Get an authenticator app** on your phone: Google Authenticator, Microsoft Authenticator or similar.")
-    st.markdown("**2. Add Second Story to the app.** On the phone that has the app, tap:")
+    st.markdown("**2. Add Second Story to the app.** In the app, tap **+** and **Scan a QR code**, then point "
+                "your phone at this code:")
+    st.image(totp.qr_svg(totp.setup_link(secret, name)), width=220)
+    st.caption("Already on the phone that has the app? Tap the button instead.")
     st.link_button("Add to my authenticator app", totp.setup_link(secret, name))
-    st.markdown("On a computer, or if the button does nothing: in the app, choose *enter a setup key*, pick "
-                "*time based*, and type this key **into the app**, not below:")
+    st.markdown("Can't scan? In the app, choose *enter a setup key*, pick *time based*, and type this key "
+                "**into the app**, not below:")
     st.code(totp.group(secret), language=None)
     with st.form("confirm"):
         c = st.text_input("3. Type the 6-digit code the app now shows", max_chars=48, autocomplete="one-time-code",
@@ -203,6 +245,7 @@ def setup_step():
             st.error("That looks like the setup key. Type the key into your authenticator app, "
                      "then enter the 6-digit code the app shows."); return
         good, msg, codes = mfa.confirm_setup(uid_, entered)
+        if not good and "already set up" in msg: st.rerun()   # the check at the top moves on to the code step
         if not good: st.error(msg); return
         signed_in(uid_, name, locked=True)
         st.session_state.show_codes = codes
@@ -212,14 +255,14 @@ def show_codes():
     """Recovery codes, shown once: they are stored only as hashes and cannot be shown again."""
     codes = st.session_state.show_codes
     brand_header("Save your recovery codes.", "Each one signs you in once if you lose this device. "
-                 "Write them down or keep them somewhere safe: they will not be shown again.")
+                 "Write them down or keep them somewhere safe: they will not be shown again.", narrow=True)
     st.code("\n".join(codes), language=None)
     if st.button("I have saved them", type="primary"): st.session_state.show_codes = None; st.rerun()
 
 def idle_step():
     """Away for over an hour but within the 24 hours: the password alone resumes, as NIST allows at AAL2."""
     name = st.session_state.username
-    brand_header("Welcome back.", f"You were away for over an hour. Enter the password for {name} to continue.")
+    brand_header("Welcome back.", f"You were away for over an hour. Enter the password for {name} to continue.", narrow=True)
     with st.form("resume"):
         p = st.text_input("Password", type="password")
         go = st.form_submit_button("Continue", type="primary")
@@ -242,11 +285,11 @@ if st.session_state.user_id:   # session limits, checked on every interaction
 
 if not st.session_state.user_id:
     if not mfa.configured():
-        brand_header("Sign-in is unavailable.", "")
+        brand_header("Sign-in is unavailable.", "", narrow=True)
         st.error(mfa.NOT_CONFIGURED); st.stop()
     if st.session_state.auth_stage == "code": code_step(); st.stop()
     if st.session_state.auth_stage == "lock": setup_step(); st.stop()
-    brand_header('See where your money <em class="ss">actually goes.</em>', "Your statements, checked line by line, in one private place.")
+    brand_header('See where your money <em class="ss">actually goes.</em>', "Your statements, checked line by line, in one private place.", narrow=True)
     tab_l, tab_r = st.tabs(["Login", "Register"])
     with tab_l:
         with st.form("login"):

@@ -1,11 +1,14 @@
-/* Second Story Finance, phone web app (Phase 2, step 3: sign-in and the second lock).
+/* Second Story Finance, phone web app (Phase 2: sign-in, the second lock, and checking a statement).
    Talks only to /api/v1 on this origin. The session is the API's HttpOnly cookie: this script never sees or keeps a
    token. A password is held in memory only between the password step and the code step, then dropped. */
 'use strict';
 (() => {
   const API = '/api/v1';
   const KEY_IN_CODE_BOX = 'That looks like the setup key. Type the key into your authenticator app, then enter the 6-digit code the app shows.';
-  const state = { canPasskey: !!window.PublicKeyCredential, pending: null, session: null };
+  const state = { canPasskey: !!window.PublicKeyCredential, pending: null, session: null, st: null };
+  const PAGE = 50;
+  const LEAVE_OUT = 'Leave out';
+  const MAX_PDF = 10 * 1024 * 1024;
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -45,6 +48,35 @@
     if (r.status !== 204) { try { data = await r.json(); } catch (e) { data = null; } }
     const error = (data && data.error) || (r.ok ? null : { code: 'unknown', message: 'Something went wrong. Please try again.' });
     return { status: r.status, data, error };
+  }
+
+  // A file upload: multipart, so the browser sets the content type and boundary.
+  async function upload(path, file, fields = {}) {
+    const fd = new FormData();
+    fd.append('file', file, file.name);
+    Object.keys(fields).forEach(k => fd.append(k, fields[k]));
+    let r;
+    try {
+      r = await fetch(API + path, { method: 'POST', headers: { 'x-requested-with': 'ssf' }, credentials: 'same-origin',
+                                    cache: 'no-store', body: fd });
+    } catch (e) {
+      return { status: 0, data: null, error: { code: 'offline', message: 'No connection, so nothing was sent. Check your data or Wi-Fi and try again.' } };
+    }
+    let data = null;
+    try { data = await r.json(); } catch (e) { data = null; }
+    const error = (data && data.error) || (r.ok ? null : { code: 'unknown', message: 'Something went wrong. Nothing was saved; please try again.' });
+    return { status: r.status, data, error };
+  }
+
+  const kb = n => n < 1024 * 1024 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1024 / 1024).toFixed(1) + ' MB';
+  const rand = n => 'R ' + Math.abs(n).toLocaleString('en-ZA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const dateLabel = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-ZA', { day: '2-digit', month: 'short', year: 'numeric' });
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;   // always text: statement descriptions are never parsed as HTML
+    return e;
   }
 
   // ---------- passkeys: the API speaks base64url JSON, the browser speaks ArrayBuffers ----------
@@ -121,8 +153,207 @@
     $('#home-lock').hidden = s.stage !== 'basic';
     $('#home-passkey').hidden = !(s.stage === 'aal2' && state.canPasskey && s.lock && s.lock.passkeys === 0);
     $('#home-codes').hidden = !(s.stage === 'aal2' && s.lock && s.lock.enabled);
+    $('#home-money').hidden = s.stage !== 'aal2';
     if (s.lock) $('#home-codes-left').textContent = s.lock.recovery_left === 1 ? '1 unused code left.' : s.lock.recovery_left + ' unused codes left.';
     show('home', opts);
+  }
+
+  // ---------- a statement: choose, check, decide, save ----------
+
+  function openStatement(opts) {
+    state.st = null;
+    $('#st-pick').reset();
+    $('#st-pick').hidden = false;
+    $('#st-result').hidden = true;
+    $('#st-size').textContent = 'Up to 10 MB. It is read on our server and kept only if you save it.';
+    show('statement', opts);
+  }
+
+  const st = () => state.st;
+  const isOpening = l => l.check === 'opening';
+  const actionOf = l => (l.flagged ? (st().actions[l.index] || l.action) : '');
+  const leftOut = l => isOpening(l) || actionOf(l) === LEAVE_OUT;
+
+  function drawCounts() {
+    const { data } = st(), lines = data.lines;
+    const ok = lines.filter(l => l.check === 'ok').length, open = lines.filter(l => l.flagged).length;
+    const toSave = lines.filter(l => !leftOut(l)).length;
+    const items = [['Rows read', data.report.rows_read, ''], ['Agree with the balance', ok, ''],
+                   ['Need your decision', open, open ? 'f' : ''], ['Duplicates ignored', data.report.duplicates_ignored || 0, '']];
+    const ul = $('#st-counts'); ul.textContent = '';
+    items.forEach(([label, n, cls]) => { const li = el('li', cls); li.append(el('b', '', String(n)), label); ul.append(li); });
+    const changed = Object.keys(st().actions).length;
+    let hint = open ? `${open} line${open === 1 ? '' : 's'} flagged, shown first. Each has a suggested decision${changed ? `; you changed ${changed}` : ''}. Nothing is dropped unless you choose it.`
+                    : 'Every line agrees with the running balance.';
+    hint += ` Saving sends the file once more (${kb(st().file.size)}).`;
+    $('#st-hint').textContent = hint;
+    const verb = st().replace ? 'Replace with' : 'Save';
+    const label = toSave ? `${verb} ${toSave} line${toSave === 1 ? '' : 's'}${st().replace ? '' : ' to ledger'}` : 'Nothing to save';
+    ['#st-save-top', '#st-save-bottom'].forEach(id => { $(id).textContent = label; $(id).disabled = !toSave; });
+  }
+
+  function lineItem(l) {
+    const li = el('li', (l.flagged ? 'bad ' : '') + (leftOut(l) ? 'out' : ''));
+    const row = el('div', 'row');
+    row.append(el('span', 'desc', l.description), el('span', 'amt' + (l.amount < 0 ? ' neg' : ''), (l.amount < 0 ? '−' : '') + rand(l.amount)));
+    li.append(row, el('div', 'meta', dateLabel(l.date) + (isOpening(l) ? ' · opening balance, not stored' : ' · balance ' + rand(l.balance))));
+    if (l.flagged) {
+      li.append(el('p', 'iss', l.issue));
+      const acts = el('div', 'acts');
+      acts.setAttribute('role', 'group');
+      acts.setAttribute('aria-label', 'Decision for ' + l.description);
+      st().data.actions.filter(a => a !== 'Use balance difference' || l.expected_amount !== null).forEach(a => {
+        const b = el('button', '', a === 'Use balance difference' && l.expected_amount !== null ? `${a} (${rand(l.expected_amount)})` : a);
+        b.type = 'button';
+        b.dataset.decide = l.index + '|' + a;
+        b.setAttribute('aria-pressed', String(actionOf(l) === a));
+        acts.append(b);
+      });
+      li.append(acts);
+    }
+    return li;
+  }
+
+  function drawLines() {
+    const lines = st().data.lines;
+    const ordered = lines.filter(l => l.flagged).concat(lines.filter(l => !l.flagged));
+    const list = $('#st-lines'); list.textContent = '';
+    ordered.slice(0, st().shown).forEach(l => list.append(lineItem(l)));
+    $('#st-more').hidden = ordered.length <= st().shown;
+  }
+
+  // ---------- Reflect, ledger, settings ----------
+
+  const monthLabel = m => m === 'all' ? 'All months' : new Date(m + '-01T00:00:00').toLocaleDateString('en-ZA', { month: 'short', year: 'numeric' });
+
+  function pills(box, months, current, attr) {
+    box.textContent = '';
+    ['all'].concat(months).forEach(m => {
+      const b = el('button', '', monthLabel(m));
+      b.type = 'button'; b.dataset[attr] = m; b.setAttribute('aria-pressed', String(m === current));
+      box.append(b);
+    });
+  }
+
+  function drawReflect() {
+    const { data, month } = state.rf;
+    pills($('#rf-months'), data.months, month, 'rfMonth');
+    const p = data.periods[month];
+    const k = $('#rf-kpis'); k.textContent = '';
+    [['Income', rand(p.income), ''], ['Real spending', rand(p.spend), ''],
+     ['Net saved', (p.net < 0 ? '−' : '') + rand(p.net), p.net < 0 ? 'neg' : ''], ['Savings rate', p.rate.toFixed(1) + '%', p.rate < 0 ? 'neg' : '']]
+      .forEach(([label, v, cls]) => { const li = el('li', cls); li.append(el('b', '', v), label); k.append(li); });
+    const bars = $('#rf-bars'); bars.textContent = '';
+    const cats = Object.entries(p.by_cat).sort((a, b) => b[1] - a[1]);
+    const top = cats.length ? cats[0][1] : 1;
+    if (!cats.length) bars.append(el('li', 'muted', 'No spending in this period.'));
+    cats.forEach(([c, v]) => {
+      const li = el('li'), row = el('div', 'row');
+      row.append(el('span', '', c), el('span', 'amt', rand(v)));
+      const bar = el('i'); bar.style.width = Math.max(1, v / top * 100) + '%';
+      li.append(row, bar); bars.append(li);
+    });
+    const notes = [];
+    if (p.returned) notes.push(`${rand(p.returned)} came back as reversals and is taken off spending.`);
+    if (p.other_credits) notes.push(`${rand(p.other_credits)} came in that is not counted as income (Other Credits).`);
+    const aside = Object.entries(p.set_aside || {});
+    if (aside.length) notes.push('Set aside, not spending: ' + aside.map(([c, v]) => `${c} ${rand(v)}`).join(', ') + '.');
+    $('#rf-aside').textContent = notes.join(' ');
+    const q = data.income_question;
+    $('#rf-income-q').hidden = !q;
+    if (q) $('#rf-q-line').textContent = `${q.example} · ${rand(q.amount)} · ${q.months > 1 ? 'seen in ' + q.months + ' months' : 'seen once'}`;
+  }
+
+  async function openReflect(opts) {
+    const r = await api('GET', '/summary');
+    if (r.error) return r.error.code === 'lock_required' ? show('lock', { alert: r.error.message }) : fail(r.error.message);
+    if (!r.data.months.length) return home({ note: 'Your months appear once a statement is saved. Start with Check a statement.' });
+    state.rf = { data: r.data, month: (state.rf && r.data.periods[state.rf.month]) ? state.rf.month : 'all' };
+    drawReflect();
+    show('reflect', opts);
+  }
+
+  async function answerIncome(category, note) {
+    const q = state.rf && state.rf.data.income_question;
+    if (!q) return;
+    const r = await api('POST', '/rules', { pattern: q.pattern, category, relabel: true });
+    if (r.error) return fail(r.error.message);
+    return openReflect({ note: note(r.data.lines_relabelled) });
+  }
+
+  function ledgerItem(t) {
+    const li = el('li');
+    const row = el('div', 'row');
+    row.append(el('span', 'desc', t.description), el('span', 'amt' + (t.amount < 0 ? ' neg' : ''), (t.amount < 0 ? '−' : '') + rand(t.amount)));
+    li.append(row, el('div', 'meta', dateLabel(t.date) + (t.receipt_matched ? ' · receipt matched' : '')));
+    const sel = el('select');
+    sel.dataset.tx = t.id;
+    sel.setAttribute('aria-label', 'Category for ' + t.description);
+    state.lg.cats.forEach(c => { const o = el('option', '', c); o.selected = c === t.category; sel.append(o); });
+    li.append(sel, el('span', 'saving'));
+    return li;
+  }
+
+  function drawLedger() {
+    const { tx, month, shown } = state.lg;
+    const months = [...new Set(tx.map(t => t.date.slice(0, 7)))].sort();
+    pills($('#lg-months'), months, month, 'lgMonth');
+    const list = tx.filter(t => month === 'all' || t.date.startsWith(month));
+    const box = $('#lg-lines'); box.textContent = '';
+    list.slice(0, shown).forEach(t => box.append(ledgerItem(t)));
+    $('#lg-more').hidden = list.length <= shown;
+  }
+
+  async function openLedger(opts) {
+    const r = await api('GET', '/transactions');
+    if (r.error) return r.error.code === 'lock_required' ? show('lock', { alert: r.error.message }) : fail(r.error.message);
+    if (!r.data.transactions.length) return home({ note: 'Your ledger fills up once a statement is saved.' });
+    state.lg = { tx: r.data.transactions, cats: r.data.categories, month: 'all', shown: PAGE };
+    drawLedger();
+    show('ledger', opts);
+  }
+
+  async function relabel(sel) {
+    const t = state.lg.tx.find(x => String(x.id) === sel.dataset.tx);
+    const before = t.category, after = sel.value, tag = sel.nextElementSibling;
+    sel.disabled = true; tag.textContent = 'Saving…';
+    const r = await api('PATCH', '/transactions/' + t.id, { category: after });
+    sel.disabled = false;
+    if (r.error) { sel.value = before; tag.textContent = ''; return fail(r.error.message + ' The line keeps its old category.'); }
+    t.category = after; tag.textContent = 'Saved';
+  }
+
+  async function openSettings(opts) {
+    const [pk, cs] = await Promise.all([api('GET', '/passkeys'), api('GET', '/consent')]);
+    const list = $('#set-passkeys'); list.textContent = '';
+    if (pk.error) list.append(el('li', 'muted', pk.error.message));
+    else if (!pk.data.passkeys.length) list.append(el('li', 'muted', 'None yet. Sign in with a code for now.'));
+    else pk.data.passkeys.forEach(k => {
+      const li = el('li'), txt = el('span', '', `${k.name} · added ${dateLabel(String(k.created_at).slice(0, 10))}`);
+      const b = el('button', 'link', 'Remove'); b.type = 'button'; b.dataset.removePasskey = k.passkey_id; b.dataset.name = k.name;
+      li.append(txt, b); list.append(li);
+    });
+    if (!cs.error) {
+      const t = cs.data.text, d = cs.data.decision;
+      $('#set-consent-title').textContent = t.title;
+      $('#set-consent-body').textContent = t.body;
+      $('#set-consent-never').textContent = t.never;
+      const current = d && d.version === cs.data.current_version;
+      $('#set-consent-now').textContent = !current ? 'You have not answered yet. It stays off until you say yes.'
+        : d.granted ? 'Now: on. You can turn it off at any time.' : 'Now: off.';
+    }
+    $('#home-codes').hidden = !(state.session && state.session.lock && state.session.lock.enabled);
+    if (state.session && state.session.lock) {
+      const n = state.session.lock.recovery_left;
+      $('#home-codes-left').textContent = n === 1 ? '1 unused code left.' : n + ' unused codes left.';
+    }
+    show('settings', opts);
+  }
+
+  async function decideConsent(granted) {
+    const r = await api('PUT', '/consent', { granted });
+    if (r.error) return fail(r.error.message);
+    return openSettings({ note: granted ? 'Thank you. Usage counts are on.' : 'Understood. Nothing about your use is sent.' });
   }
 
   function showCodes(codes, note) {
@@ -178,11 +409,71 @@
       if (r.error) return fail(r.error.message);
       $('#totp-key').textContent = r.data.secret_grouped;
       $('#totp-link').href = r.data.otpauth_url;
+      // The server's own SVG, parsed as SVG (not HTML) and only drawing elements kept: no script can come with it.
+      const svg = new DOMParser().parseFromString(r.data.qr_svg || '', 'image/svg+xml').documentElement;
+      const box = $('#totp-qr');
+      if (svg && svg.nodeName === 'svg' && !svg.querySelector('script,foreignObject')) {
+        box.replaceChildren(document.importNode(svg, true)); box.hidden = false;
+      } else { box.replaceChildren(); box.hidden = true; }
       $('#totp-in').value = '';
       show('totp');
     },
 
     'not-now'() { return home({}); },
+
+    'open-statement'() {
+      if (state.session && state.session.stage !== 'aal2') {
+        return show('lock', { note: 'Add the second lock first: it protects your bank statements.' });
+      }
+      return openStatement();
+    },
+
+    'back-home'() { state.st = null; return refresh(); },
+
+    'more-lines'() { st().shown += PAGE; drawLines(); },
+
+    'open-reflect'() { return openReflect(); },
+    'open-ledger'() { return openLedger(); },
+    'open-settings'() { return openSettings(); },
+    'more-ledger'() { state.lg.shown += PAGE; drawLedger(); },
+    'income-yes'() { return answerIncome('Monthly Income', n => `Income counted: ${n} line${n === 1 ? '' : 's'} now Monthly Income. Future statements follow.`); },
+    'income-no'() { return answerIncome('Other Credits', () => 'Noted. Lines like this stay Other Credits, and you will not be asked again.'); },
+    'consent-yes'() { return decideConsent(true); },
+    'consent-no'() { return decideConsent(false); },
+
+    'keep-saved'() { state.st = null; return refresh({ note: 'Nothing changed. Your saved copy is as it was.' }); },
+
+    'replace-mode'() {
+      st().replace = true;
+      $('#st-dup').hidden = true;
+      $('#st-review').hidden = false;
+      $('#st-replace-warn').hidden = false;
+      drawCounts(); drawLines();
+      $('#st-replace-warn').scrollIntoView({ block: 'start' });
+    },
+
+    'discard-statement'() { openStatement({ note: 'Discarded. Nothing was saved.' }); },
+
+    async 'save-statement'() {
+      if (!st()) return;
+      ['#st-save-top', '#st-save-bottom'].forEach(id => { $(id).disabled = true; $(id).textContent = 'Saving…'; });
+      const fields = { review: JSON.stringify({ actions: st().actions }) };
+      if (st().replace) fields.replace = '1';
+      const r = await upload('/statements', st().file, fields);
+      if (r.error) {
+        drawCounts();
+        if (r.error.code === 'lock_required') return show('lock', { alert: r.error.message });
+        return fail(r.error.message + (r.status === 0 ? '' : ' Nothing was saved.'));
+      }
+      const d = r.data;
+      const n = `${d.inserted} line${d.inserted === 1 ? '' : 's'}`;
+      let note = d.replaced ? `Replaced. Your saved copy of this statement now holds this read: ${n}.`
+               : d.already_saved ? 'This statement was already in your ledger. Nothing was added twice.'
+               : `Saved ${n} to your ledger.`;
+      if (d.already_in_ledger) note += ` ${d.already_in_ledger} ${d.already_in_ledger === 1 ? 'was' : 'were'} already there and ${d.already_in_ledger === 1 ? 'was' : 'were'} not added twice.`;
+      state.st = null;
+      return refresh({ note });
+    },
 
     async 'replace-codes'() {
       if (!window.confirm('Replace your recovery codes? Every old code stops working now, and you will need to save the new ones.')) return;
@@ -248,6 +539,38 @@
       return refresh({ note: 'Account ready. Have a look around.' });
     },
 
+    async check(f) {
+      const file = f.file.files[0];
+      if (!file) return fail('Choose your PDF statement first.');
+      if (file.size > MAX_PDF) return fail(`This file is ${kb(file.size)}. The limit is 10 MB: download the statement again as a PDF from your bank.`);
+      message('note', `Checking ${file.name} (${kb(file.size)})…`);
+      const r = await upload('/statements/check', file);
+      if (r.error) {
+        message('note', '');
+        if (r.error.code === 'lock_required') return show('lock', { alert: r.error.message });
+        return fail(r.error.message);
+      }
+      state.st = { file, data: r.data, actions: {}, shown: PAGE, replace: false };
+      f.hidden = true;
+      $('#st-name').textContent = file.name;
+      $('#st-result').hidden = false;
+      $('#st-replace-warn').hidden = true;
+      const saved = r.data.already_saved;
+      $('#st-dup').hidden = !saved;
+      $('#st-review').hidden = !!saved;
+      message('alert', '');
+      if (saved) {
+        const when = saved.saved_on ? ` on ${dateLabel(saved.saved_on)}` : '';
+        $('#st-dup-when').textContent = `Saved${when} as “${saved.name || 'Statement'}”. Its lines are in your ledger, so there is nothing you need to do.`;
+        message('note', '');
+        $('#st-dup').scrollIntoView({ block: 'nearest' });
+        return;
+      }
+      drawCounts(); drawLines();
+      const open = r.data.lines.filter(l => l.flagged).length;
+      message('note', `Read ${r.data.report.rows_read} lines. ${open ? open + ' need your decision.' : 'Every line agrees with the balance.'}`);
+    },
+
     async totp(f) {
       const entered = f.code.value.replace(/\s/g, '');
       if (!entered) return fail('Enter the 6-digit code your authenticator app shows.');
@@ -265,7 +588,43 @@
     try { await work(); } finally { if (button) button.disabled = false; }
   }
 
+  document.addEventListener('change', e => {
+    if (e.target.matches('select[data-tx]')) { relabel(e.target); return; }
+    if (e.target.id === 'st-file' && e.target.files[0]) {
+      const n = e.target.files[0].size;
+      $('#st-size').textContent = n > MAX_PDF ? `${kb(n)}: over the 10 MB limit.` : `${kb(n)}. Checking it uses about that much data.`;
+    }
+  });
+
   document.addEventListener('click', e => {
+    const mb = e.target.closest('[data-rf-month],[data-lg-month]');
+    if (mb) {
+      if (mb.dataset.rfMonth) { state.rf.month = mb.dataset.rfMonth; drawReflect(); }
+      else { state.lg.month = mb.dataset.lgMonth; state.lg.shown = PAGE; drawLedger(); }
+      return;
+    }
+    const rm = e.target.closest('[data-remove-passkey]');
+    if (rm) {
+      if (!window.confirm(`Remove ${rm.dataset.name}? It will no longer sign you in.`)) return;
+      busy(rm, async () => {
+        const r = await api('DELETE', '/passkeys/' + rm.dataset.removePasskey);
+        if (r.error) return fail(r.error.message);
+        const s = await api('GET', '/sessions/current'); if (s.status === 200) state.session = s.data;
+        return openSettings({ note: `${rm.dataset.name} removed.` });
+      });
+      return;
+    }
+    const dec = e.target.closest('[data-decide]');
+    if (dec && st()) {
+      const [i, a] = [Number(dec.dataset.decide.split('|')[0]), dec.dataset.decide.slice(dec.dataset.decide.indexOf('|') + 1)];
+      const line = st().data.lines.find(l => l.index === i);
+      if (a === line.action) delete st().actions[i]; else st().actions[i] = a;
+      const li = dec.closest('li');
+      li.replaceWith(lineItem(line));
+      drawCounts();
+      const again = $(`[data-decide="${CSS.escape(dec.dataset.decide)}"]`); if (again) again.focus();
+      return;
+    }
     const go = e.target.closest('[data-go]');
     if (go) { e.preventDefault(); if (go.dataset.go !== 'password') $('#idle-line').hidden = true; return show(go.dataset.go); }
     const act = e.target.closest('[data-action]');

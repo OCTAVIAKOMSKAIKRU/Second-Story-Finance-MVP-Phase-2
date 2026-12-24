@@ -12,6 +12,8 @@ from starlette.middleware import Middleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.routing import Mount
 
+from logic import diagnostics
+diagnostics.install()   # internal testing only (SS_DIAGNOSTICS=1); does nothing otherwise
 from api.app import api
 from webapp import web_app
 

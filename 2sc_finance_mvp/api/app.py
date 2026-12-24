@@ -28,7 +28,7 @@ from database import passkeys
 from database import second_factor as mfa
 from database.ingest import save_statement
 from database.receipts import match_receipt
-from logic.analytics import CONSENT_VERSION, PURPOSE
+from logic.analytics import CONSENT_VERSION, PURPOSE, CONSENT_TEXT
 from logic import totp
 from logic.categorize import ALL_CATEGORIES
 from logic.parsers import parse_absa_robust
@@ -330,6 +330,7 @@ def begin_second_factor(request, uid):
     if secret is None:
         raise ApiError(503 if msg == mfa.NOT_CONFIGURED else 409, "not_configured" if msg == mfa.NOT_CONFIGURED else "conflict", msg)
     return ok({"secret": secret, "secret_grouped": totp.group(secret), "otpauth_url": totp.setup_link(secret, name),
+               "qr_svg": totp.qr_svg(totp.setup_link(secret, name)),
                "digits": totp.DIGITS, "period_s": totp.STEP_S}, 201)
 
 
@@ -473,7 +474,7 @@ def transactions(request, uid):
              balance=float(r["balance"]), category=r["category"], receipt_matched=bool(r.get("receipt_matched", 0)),
              doc_id=int(r["doc_id"]) if pd.notna(r.get("doc_id")) else None)
         for _, r in df.sort_values(["date", "id"], ascending=[False, False]).iterrows()]
-    return ok({"transactions": rows})
+    return ok({"transactions": rows, "categories": ALL_CATEGORIES})
 
 
 def relabel(request, uid, data):
@@ -528,8 +529,13 @@ def check_statement(request, uid, upload):
     d, rep, _ = _read_statement(uid, data)
     fh = hashlib.sha256(data).hexdigest()
     existing = db.get_document_by_hash(uid, fh)
-    return ok({"file_hash": fh, "already_saved_as": existing["doc_id"] if existing else None, "report": rep, "lines": _lines(d),
-               "actions": ACTIONS})
+    saved = None
+    if existing:
+        when = existing.get("upload_date")
+        saved = {"doc_id": existing["doc_id"], "name": existing.get("display_name"),
+                 "saved_on": when.date().isoformat() if hasattr(when, "date") else None}
+    return ok({"file_hash": fh, "already_saved_as": existing["doc_id"] if existing else None, "already_saved": saved,
+               "report": rep, "lines": _lines(d), "actions": ACTIONS})
 
 
 def _review(fields, n_lines):
@@ -551,14 +557,16 @@ def save_statement_route(request, uid, upload):
     actions, cats = _review(fields, len(d))
     fh = hashlib.sha256(data).hexdigest()
     existing = db.get_document_by_hash(uid, fh)
-    if existing:  # retrying a save that already went through is safe: nothing is stored twice
-        return ok({"doc_id": existing["doc_id"], "inserted": 0, "already_in_ledger": None, "already_saved": True})
+    replace = fields.get("replace") == "1"
+    if existing and not replace:  # retrying a save that already went through is safe: nothing is stored twice
+        return ok({"doc_id": existing["doc_id"], "inserted": 0, "already_in_ledger": None, "already_saved": True, "replaced": False})
     clean = apply_review(d, actions, cats, rules)
     if clean.empty:
         raise ApiError(422, "nothing_to_save", "Every line was left out, so there is nothing to save.")
     span = f"{clean['date'].min():%d %b %Y} to {clean['date'].max():%d %b %Y}"
-    out = save_statement(uid, name, f"Statement: {span}", fh, clean)
-    return ok(dict(out, already_saved=False), 201)
+    # replace=1 replaces only the saved copy of this same file, in one transaction with the new read
+    out = save_statement(uid, name, f"Statement: {span}", fh, clean, replaces=existing["doc_id"] if (existing and replace) else None)
+    return ok(dict(out, already_saved=False, replaced=bool(existing and replace)), 201)
 
 
 def documents(request, uid):
@@ -629,7 +637,7 @@ def forget_rule(request, uid):
 
 def consent(request, uid):
     d = db.get_consent(uid, PURPOSE)
-    return ok({"purpose": PURPOSE, "current_version": CONSENT_VERSION, "decision": d})
+    return ok({"purpose": PURPOSE, "current_version": CONSENT_VERSION, "decision": d, "text": CONSENT_TEXT})
 
 
 def decide_consent(request, uid, data):

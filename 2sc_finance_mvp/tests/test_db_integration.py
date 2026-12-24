@@ -59,6 +59,69 @@ def test_baseline_adopts_an_existing_database_without_touching_it(users):
     assert tables() == before and _sql("SELECT COUNT(*) FROM users") == users_before
     assert db.init_db()
 
+def test_the_same_line_can_live_in_two_accounts_after_0004(users):
+    """Some old databases had UNIQUE(tx_hash) alone: the second account's save failed and told it another account
+    held the line. 0004 drops that index and keeps the per-account key, changing no rows."""
+    db.register_user("shared_a", "shared-a-password"); db.register_user("shared_b", "shared-b-password")
+    a, b = db.login_user("shared_a", "shared-a-password"), db.login_user("shared_b", "shared-b-password")
+    _sql("ALTER TABLE transactions ADD UNIQUE KEY tx_hash (tx_hash)")
+    _sql("UPDATE alembic_version SET version_num = '0003_passkeys'")
+    line = _rows(("2030-03-01", "SYNTHETIC SHARED SHOP", -55.0, 945.0))
+    save_statement(a, "a.pdf", "a", "a" * 64, line)
+    with pytest.raises(Exception):
+        save_statement(b, "b.pdf", "b", "b" * 64, line)          # the bug, before the migration
+    rows_before = _sql("SELECT COUNT(*) FROM transactions")
+    _upgrade(); _upgrade()                                        # a second run changes nothing
+    uniques = {r[0] for r in _sql("SELECT index_name FROM information_schema.statistics WHERE table_schema = DATABASE() "
+                                  "AND table_name = 'transactions' AND non_unique = 0")}
+    assert "tx_hash" not in uniques and "uq_user_tx" in uniques
+    assert _sql("SELECT COUNT(*) FROM transactions") == rows_before
+    assert save_statement(b, "b.pdf", "b", "b" * 64, line)["inserted"] == 1
+    assert save_statement(a, "a2.pdf", "a2", "c" * 64, line)["inserted"] == 0   # still once per account
+    assert db.init_db()
+
+def test_a_replace_is_all_or_nothing(users):
+    db.register_user("rep_a", "rep-a-password"); db.register_user("rep_b", "rep-b-password")
+    a, b = db.login_user("rep_a", "rep-a-password"), db.login_user("rep_b", "rep-b-password")
+    mine = save_statement(a, "m.pdf", "m", "m" * 64, _rows(("2030-04-01", "SYNTHETIC MINE", -10.0, 90.0)))["doc_id"]
+    theirs = save_statement(b, "t.pdf", "t", "t" * 64, _rows(("2030-04-02", "SYNTHETIC THEIRS", -20.0, 80.0)))["doc_id"]
+    with pytest.raises(LookupError):                     # not A's statement: nothing changes, not even A's new read
+        save_statement(a, "x.pdf", "x", "x" * 64, _rows(("2030-04-03", "SYNTHETIC NEW", -5.0, 85.0)), replaces=theirs)
+    assert [t["description"] for t in db.get_user_transactions(a)] == ["SYNTHETIC MINE"]
+    assert [t["description"] for t in db.get_user_transactions(b)] == ["SYNTHETIC THEIRS"]
+    out = save_statement(a, "m.pdf", "m", "m" * 64, _rows(("2030-04-01", "SYNTHETIC MINE AGAIN", -10.0, 90.0)), replaces=mine)
+    assert out["inserted"] == 1 and [t["description"] for t in db.get_user_transactions(a)] == ["SYNTHETIC MINE AGAIN"]
+
+def test_setup_keeps_the_key_already_scanned(users):
+    """Refreshing the setup screen must not replace the key on the phone: the same key comes back until confirmed."""
+    from database import second_factor as mfa
+    from logic import totp
+    db.register_user("scan_a", "scan-a-password"); uid = db.login_user("scan_a", "scan-a-password")
+    k1, _ = mfa.begin_setup(uid)
+    k2, _ = mfa.begin_setup(uid)                       # e.g. the page was refreshed after scanning
+    assert k1 and k1 == k2
+    good, _, codes = mfa.confirm_setup(uid, totp.code_at(k1, totp.current_step()))
+    assert good and len(codes) == 8
+    k3, msg = mfa.begin_setup(uid)
+    assert k3 is None and "already set up" in msg
+
+def test_a_used_code_is_told_apart_from_a_wrong_one(users):
+    from database import second_factor as mfa
+    from logic import totp
+    db.register_user("used_a", "used-a-password"); uid = db.login_user("used_a", "used-a-password")
+    k, _ = mfa.begin_setup(uid)
+    code = totp.code_at(k, totp.current_step())
+    assert mfa.confirm_setup(uid, code)[0]
+    assert mfa.verify(uid, code) == (False, None)            # the same window again: refused
+    assert mfa.why_refused(uid, code) == "already_used"       # and the app can say why
+    wrong = next(x for x in ("000000", "111111", "222222") if all(totp.code_at(k, s) != x
+                 for s in range(totp.current_step() - 121, totp.current_step() + 122)))
+    assert mfa.why_refused(uid, wrong) == "wrong_code"
+    off = totp.code_at(k, totp.current_step() + 20)            # ten minutes ahead: a phone clock that is off
+    if all(totp.code_at(k, s) != off for s in range(totp.current_step() - 1, totp.current_step() + 2)):
+        assert mfa.why_refused(uid, off) == "clock_off"
+    assert mfa.why_refused(uid, "ABCD-EFGH-JKLM-NPQR-STUV") == "recovery_not_found"
+
 def test_credentials_are_validated(users):
     assert db.register_user("x" * 60, "long-enough-pw")[0] is False
     assert db.register_user("ok_name", "short")[0] is False

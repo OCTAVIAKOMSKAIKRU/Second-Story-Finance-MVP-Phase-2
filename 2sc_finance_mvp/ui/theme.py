@@ -58,6 +58,23 @@ em.ss{font:italic 300 1.06em var(--ser);color:var(--clay);letter-spacing:0}
 .ss-sec p{margin:8px 0 14px;max-width:46em;color:#3d423a;font-size:clamp(15px,1.5vw,17px)}
 .ss-note{font-size:13px;color:var(--muted);border-left:3px solid var(--clay);padding-left:12px}
 .ss-empty{margin:14px 0;padding:22px;border:1px dashed rgba(51,59,48,.3);border-radius:1.6rem;color:var(--muted);font-size:14.5px}
+/* onboarding (brand_header(narrow=True)): brand bar top-left, then one left-aligned column of readable width.
+   The app itself keeps the wide layout for its tables. */
+.block-container:has(.ss-narrow),[data-testid="stMainBlockContainer"]:has(.ss-narrow){max-width:460px;margin:0 auto 0 clamp(20px,14vw,240px);padding-left:0;padding-right:20px}
+.ss-bar{display:flex;align-items:center;gap:14px;margin:0 0 36px}
+.ss-bar img{height:clamp(36px,3.4vw,48px)}
+.ss-bar .ss-kick{font-size:10.5px}
+@media (min-width:900px){.ss-bar{position:fixed;top:22px;left:clamp(20px,2.6vw,44px);margin:0;z-index:999990}}
+.stApp:has([data-testid="stSidebar"][data-collapsed="false"]) .ss-bar{position:static;margin:0 0 36px}   /* never under an open sidebar */
+.block-container:has(.ss-narrow) .ss-head{display:block;margin:0 0 26px}
+.block-container:has(.ss-narrow) .ss-head h1{font-size:clamp(28px,3.4vw,40px);line-height:1.1;letter-spacing:-.01em}
+.block-container:has(.ss-narrow) .ss-head p{margin-top:12px;font-size:16px;line-height:1.55;color:var(--muted)}
+.block-container:has(.ss-narrow) [data-testid="stForm"]{padding:20px 18px}
+.block-container:has(.ss-narrow) [data-testid="stFormSubmitButton"],.block-container:has(.ss-narrow) [data-testid="stFormSubmitButton"] button,
+.block-container:has(.ss-narrow) [data-testid="stLinkButton"],.block-container:has(.ss-narrow) [data-testid="stLinkButton"] a{width:100%}
+.block-container:has(.ss-narrow) [data-testid="stElementContainer"]:has([data-testid="stFormSubmitButton"],[data-testid="stLinkButton"]),
+.block-container:has(.ss-narrow) [data-testid="stElementContainer"]:has([data-testid="stFormSubmitButton"],[data-testid="stLinkButton"])>div{width:100%!important}
+@media (max-width:640px){.block-container:has(.ss-narrow),[data-testid="stMainBlockContainer"]:has(.ss-narrow){margin:0;padding:3.5rem 20px 2rem;max-width:none}}
 @media (max-width:640px){.ss-head{flex-direction:column;align-items:flex-start;gap:8px}.ss-head img{height:40px}.ss-head p{font-size:15px}
 .stTabs [role="tablist"]{gap:6px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.stTabs [data-testid="stTab"]{padding:0 12px;flex:0 0 auto}}
 @media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
@@ -66,8 +83,14 @@ em.ss{font:italic 300 1.06em var(--ser);color:var(--clay);letter-spacing:0}
 def apply_theme(): st.markdown(CSS, unsafe_allow_html=True)
 def sidebar_logo(): st.sidebar.markdown(f'<img src="{_svg("logo-stacked-light.svg")}" alt="The Second Story" style="height:96px;margin:6px 0 14px">', unsafe_allow_html=True)
 
-def brand_header(title_html, sub):
-    """title_html is trusted, static markup (it may contain <em class="ss">)."""
+def brand_header(title_html, sub, narrow=False):
+    """title_html is trusted, static markup (it may contain <em class="ss">). narrow: a step before the app itself
+    (sign in, the lock, recovery codes): the page becomes one calm, centred column, one task at a time."""
+    if narrow:
+        st.markdown(f'<span class="ss-narrow" hidden></span><div class="ss-bar"><img src="{_svg("logo-stacked.svg")}" '
+                    f'alt="The Second Story"><span class="ss-kick">Second Story Finance · prototype</span></div>'
+                    f'<div class="ss-head"><div><h1>{title_html}</h1><p>{sub}</p></div></div>', unsafe_allow_html=True)
+        return
     st.markdown(f'<div class="ss-head"><img src="{_svg("logo-stacked.svg")}" alt="The Second Story"><div><span class="ss-kick">Second Story Finance · prototype</span>'
                 f'<h1>{title_html}</h1><p>{sub}</p></div></div>', unsafe_allow_html=True)
 

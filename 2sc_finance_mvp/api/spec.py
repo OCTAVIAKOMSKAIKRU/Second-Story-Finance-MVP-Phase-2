@@ -103,10 +103,14 @@ SPEC = {
                                          "schema": {"type": "string", "pattern": "^\\d{4}-\\d{2}$"}}])},
         "/statements/check": {"post": _op("Read and check a statement against its running balance. Saves nothing.",
                                           {"200": _OK()}, op_id="checkStatement", body=_UPLOAD(file_desc="ABSA PDF statement, at most 10 MB"))},
-        "/statements": {"post": _op("Save a statement with the review decisions. Safe to retry: the same file is stored once.",
+        "/statements": {"post": _op("Save a statement with the review decisions. Safe to retry: the same file is stored once. "
+                                    "replace=1 replaces the saved copy of the same file with this read, in one transaction "
+                                    "(its lines, category changes and receipt links go)",
                                     {"201": _OK("Saved"), "200": _OK("Already saved")}, op_id="saveStatement",
                                     body=_UPLOAD({"review": {"type": "string", "description":
-                                                 'JSON: {"actions": {line index: action}, "categories": {line index: category}}'}},
+                                                 'JSON: {"actions": {line index: action}, "categories": {line index: category}}'},
+                                                 "replace": {"type": "string", "enum": ["1"],
+                                                             "description": "Replace the saved copy of this same file"}},
                                                  "ABSA PDF statement, at most 10 MB"))},
         "/documents": {"get": _op("Saved statements and receipts", {"200": _OK()}, op_id="listDocuments")},
         "/documents/{doc_id}": {

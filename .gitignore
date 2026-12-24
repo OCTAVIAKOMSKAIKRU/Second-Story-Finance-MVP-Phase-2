@@ -15,3 +15,6 @@ venv/
 # Streamlit agent skills: links into a local .venv, environment-specific
 .agents/skills/developing-with-streamlit
 .claude/skills/developing-with-streamlit
+
+# Diagnostics log for internal testing (logic/diagnostics.py): may hold details of failures, never commit
+2sc_finance_mvp/logs/
