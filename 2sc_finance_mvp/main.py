@@ -17,12 +17,29 @@ from database.receipts import match_receipt
 from security import is_locked, record_failure, reset_attempts
 from database import second_factor as mfa
 from database.db_manager import SESSION_MAX_S, SESSION_IDLE_S, has_bank_data  # NIST AAL2 limits, as the API's
-from logic import totp
+from logic import totp, diagnostics
 from ui.theme import apply_theme, brand_header, sidebar_logo, section, empty
 from ui.components import review_ledger, saved_ledger, reflect
 
 st.set_page_config(page_title="Second Story Finance", layout="wide")
 apply_theme()
+
+def diagnostics_panel():
+    """Internal testing only (SS_DIAGNOSTICS=1, never on Cloud Run): the newest warnings and errors, redacted, each
+    with its likely cause and fix. Shown before anything can stop the page, so a database failure appears too."""
+    if not diagnostics.enabled(): return
+    diagnostics.install()
+    events = diagnostics.recent()
+    with st.sidebar.expander(f"Diagnostics · testing only ({len(events)})", expanded=bool(events) and events[0]["level"] != "WARNING"):
+        st.caption("Warnings and errors from this app, newest first, with codes, keys, amounts and names removed. "
+                   f"Also in {diagnostics.LOG_FILE}; summary: python -m logic.diagnostics")
+        if not events: st.caption("Nothing logged yet.")
+        for e in events[:20]:
+            st.text(f"{e['time']} {e['level']} {e['source']}\n{e['message']}")
+            if e["fix"]: st.markdown(f"**Likely cause:** {e['cause']}  \n**Fix:** {e['fix']}")
+            else: st.caption("No known fix yet: send this line to the developer.")
+
+diagnostics_panel()
 UPLOAD, CHECK, REFLECT, RECONCILE, VAULT = TABS = ["1 · Upload", "2 · Check", "3 · Reflect", "4 · Reconcile", "5 · Vault"]
 DEFAULTS = dict(user_id=None, username=None, pending=None, flash=None, goto=None, db_ready=False, up_nonce=0, rc_nonce=0, err=None, epoch=0, teach=None, asked=(),
                 anon_id=new_anonymous_id(), consent=None, consent_loaded=False, new_account=False,

@@ -11,3 +11,4 @@
 2sc_finance_mvp/tests/
 2sc_finance_mvp/**/__pycache__/
 2sc_finance_mvp/**/.pytest_cache/
+2sc_finance_mvp/logs/

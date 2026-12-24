@@ -84,6 +84,13 @@ After pulling a change that adds a migration, run `alembic upgrade head` again. 
 start and stops with that instruction if the database is behind; it never changes the schema itself. Reading receipt
 photos also needs the Tesseract program; without it the app asks for the amount by hand.
 
+**Diagnostics for internal testing.** Add `SS_DIAGNOSTICS=1` to `.env` (or set it in the terminal) and restart. Every
+warning and error from the app and the API is then logged automatically, shown in a "Diagnostics · testing only"
+panel in the sidebar with its likely cause and fix, and written to `2sc_finance_mvp/logs/diagnostics.log` (never
+committed). For a summary with fixes, run `python -m logic.diagnostics` from `2sc_finance_mvp`. Codes, keys, amounts,
+descriptions and email addresses are removed before anything is shown or written. It stays off unless set, and never
+runs on Cloud Run, so staging and live cannot show it.
+
 ## Data on a phone
 
 Measured on a phone profile with an empty cache: the first visit downloads about 1.2 MB (it was 3.2 MB before

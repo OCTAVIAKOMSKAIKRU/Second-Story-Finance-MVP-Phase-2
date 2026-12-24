@@ -65,6 +65,7 @@ em.ss{font:italic 300 1.06em var(--ser);color:var(--clay);letter-spacing:0}
 .ss-bar img{height:clamp(36px,3.4vw,48px)}
 .ss-bar .ss-kick{font-size:10.5px}
 @media (min-width:900px){.ss-bar{position:fixed;top:22px;left:clamp(20px,2.6vw,44px);margin:0;z-index:999990}}
+.stApp:has([data-testid="stSidebar"][data-collapsed="false"]) .ss-bar{position:static;margin:0 0 36px}   /* never under an open sidebar */
 .block-container:has(.ss-narrow) .ss-head{display:block;margin:0 0 26px}
 .block-container:has(.ss-narrow) .ss-head h1{font-size:clamp(28px,3.4vw,40px);line-height:1.1;letter-spacing:-.01em}
 .block-container:has(.ss-narrow) .ss-head p{margin-top:12px;font-size:16px;line-height:1.55;color:var(--muted)}
