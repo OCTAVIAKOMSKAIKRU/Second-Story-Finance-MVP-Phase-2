@@ -30,7 +30,9 @@ SPEC = {
         "title": "Second Story Finance API", "version": "1",
         "description": (
             "The app's own logic over HTTP. Every route acts only on the signed-in user's data. Sign in with POST "
-            "/sessions (password, then a 6-digit authenticator code or a recovery code: NIST SP 800-63B-4 AAL2). A "
+            "/sessions. An account without a second lock gets a 'basic' session: it can record consent and set up "
+            "the lock, but every route with bank data answers 403 'lock_required' until it has one. With the lock, "
+            "sign-in is the password then a 6-digit authenticator code or a recovery code (NIST SP 800-63B-4 AAL2). A "
             "session ends 24 hours after sign-in, or after 1 hour unused; an idle session is resumed by signing in "
             "with the password while sending the old token. Send the token as 'Authorization: Bearer <token>', or rely on the HttpOnly cookie it sets, in "
             "which case changes must also send the header 'X-Requested-With'. Statements are re-read on the server "
@@ -50,20 +52,21 @@ SPEC = {
         "/users": {"post": _op("Register", {"201": _OK("Registered")}, auth=False, op_id="register",
                                body=_JSON({"username": _TEXT, "password": _TEXT}, ["username", "password"]))},
         "/sessions": {"post": _op(
-            "Sign in. stage 'aal2': signed in. stage 'setup': no second factor yet; the 10-minute token can only call "
-            "POST /second-factor. Error 'code_required' asks for the code. 5 failures (password or code) lock the "
-            "username for 5 minutes",
-            {"201": _OK("Signed in, or setup session")}, auth=False, op_id="signIn",
+            "Sign in. stage 'aal2': signed in with the lock. stage 'basic': no lock yet; no bank data until it is set "
+            "up, and lock_required_now says the account already holds data. Error 'code_required' asks for the code. "
+            "5 failures (password or code) lock the username for 5 minutes",
+            {"201": _OK("Signed in")}, auth=False, op_id="signIn",
             body=_JSON({"username": _TEXT, "password": _TEXT,
                         "code": {"type": "string", "description": "6-digit authenticator code, or a recovery code"}},
                        ["username", "password"]))},
         "/second-factor": {
             "get": _op("Whether sign-in codes are on, and how many recovery codes are left", {"200": _OK()},
                        op_id="secondFactorStatus"),
-            "post": _op("Start setup (setup session only): returns the authenticator key and an otpauth:// link, once",
+            "post": _op("Start setting up the lock (account without one): returns the authenticator key and an "
+                        "otpauth:// link, once",
                         {"201": _OK("Key issued")}, op_id="beginSecondFactor")},
         "/second-factor/confirm": {"post": _op(
-            "Confirm setup with a first code (setup session only): signs in with a new token and returns 8 recovery "
+            "Confirm the lock with a first code: signs in with a new AAL2 token and returns 8 recovery "
             "codes, shown once", {"201": _OK("Signed in")}, op_id="confirmSecondFactor",
             body=_JSON({"code": _TEXT}, ["code"]))},
         "/sessions/current": {"delete": _op("Sign out this session", _NONE, op_id="signOut")},

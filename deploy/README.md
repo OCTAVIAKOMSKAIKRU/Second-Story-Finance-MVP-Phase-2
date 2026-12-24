@@ -237,9 +237,24 @@ address and policy, in that order.
 Owner decision (23 Dec 2026): sign-in is at **NIST AAL2**, because the app holds bank-statement data. Both the API and
 the Streamlit app apply the same limits.
 
+Owner decision (24 Dec 2026), **lock when it matters**: a new account signs in with its password alone and can
+explore, record consent and add the second lock, but reaches no bank data. The lock is asked for just before the
+first statement or receipt ("Your bank statements deserve a second lock."). An account that already holds bank data
+but has no lock must add one at sign-in. Once an account has the lock, every sign-in needs it.
+
+- Why: the extra step at registration, before any value is shown, is where people on limited data or new to the app
+  would drop off. A password-only account holds no bank data, so the risk it carries is low.
+- How it is enforced: sessions have a stage. A password-only (`basic`) session is accepted only by consent, the
+  lock's own setup and sign-out; every route that reads or adds bank data answers 403 `lock_required`. The Streamlit
+  app shows the lock prompt in place of the uploaders, and its statement reader refuses without the lock.
+- Residual risk: someone who already knows a password could add the first lock before the owner does (see Known
+  risks).
+- Next (Phase 2): passkeys ("use your fingerprint or screen lock") become the main lock, with the authenticator app as
+  the fallback.
+
 | | Now | Standard |
 |---|---|---|
-| Factors | password, then a 6-digit authenticator-app code (TOTP) or a saved recovery code | NIST AAL2: two factors: **met** |
+| Factors | for bank data: password, then a 6-digit authenticator-app code (TOTP) or a saved recovery code. Without bank data: password alone, by the decision above | NIST AAL2 for bank data: **met** |
 | Absolute lifetime | 24 hours from sign-in (API: database clock; Streamlit: server clock) | NIST AAL2: SHOULD be no more than 24 hours: **met** |
 | Inactivity timeout | 1 hour; an idle session within its 24 hours resumes with the password alone | NIST AAL2: SHOULD be no more than 1 hour, and allows password-only resumption; ASVS V7.3.1: **met** |
 | Code reuse | each code accepted once (newest accepted time step stored) | NIST: "SHALL accept a given OTP only once": **met** |
@@ -313,6 +328,7 @@ does not change the database password; rotate it on Clever Cloud if the secret m
   rate limits per address on `/api/v1/sessions` and `/api/v1/users` at the edge: step 8 (Cloud Armor). It needs the
   owner's decision, as it adds a load balancer and its cost.
 - The session cookie lacks the `__Host-`/`__Secure-` prefix: see Session policy above.
-- Existing accounts, and new ones, set up their authenticator after the password alone (NIST permits binding a first
-  authenticator this way). Someone who already knows a user's password and signs in before that user does could set
-  up codes on their phone instead. Users who already sign in should be told to set up codes promptly.
+- An account adds its second lock after the password alone (NIST permits binding a first authenticator this way).
+  Someone who already knows a user's password and signs in before that user does could add the lock on their own
+  phone instead. With "lock when it matters" the window is longer for new accounts (until their first statement), but
+  such an account holds no bank data. Users who already hold data are made to add the lock at their next sign-in.

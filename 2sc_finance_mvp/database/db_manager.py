@@ -416,6 +416,20 @@ def add_failed_login(username):
 def clear_failed_logins(username):
     _attempts_write("DELETE FROM login_attempts WHERE key_hash = %s", (_attempt_key(username),))
 
+def has_bank_data(user_id):
+    """True if the user has saved any statement, receipt or ledger line. An account with bank data needs its second
+    lock before anything else, even if it was saved before the lock existed. Raises ConnectionError if offline."""
+    conn = get_db_connection()
+    if conn is None:
+        raise ConnectionError("database unreachable")
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT EXISTS(SELECT 1 FROM documents WHERE user_id = %s) "
+                       "OR EXISTS(SELECT 1 FROM transactions WHERE user_id = %s)", (int(user_id), int(user_id)))
+        return bool(cursor.fetchone()[0])
+    finally:
+        conn.close()
+
 def username_of(user_id):
     """The username for a user_id (for the authenticator app's account label). Raises ConnectionError if offline."""
     conn = get_db_connection()
@@ -435,11 +449,14 @@ def username_of(user_id):
 # These raise ConnectionError when the database is unreachable, so the API can answer 503, not 401.
 #
 # Limits follow NIST SP 800-63B-4 at AAL2 (password plus a second factor): a session ends 24 hours after sign-in
-# whatever happens, and after 1 hour without use. Within the 24 hours, an idle session may be resumed with the
-# password alone (NIST allows this at AAL2), which issues a new token. Stages: 'aal2' is a signed-in session;
-# 'setup' is a short session that may only set up the second factor; 'password' is the column default, so sessions
-# from before the second factor existed are never accepted.
-SESSION_MAX_S, SESSION_IDLE_S, SETUP_TTL_S = 24 * 3600, 3600, 600
+# whatever happens, and after 1 hour without use. Within the 24 hours, an idle AAL2 session may be resumed with the
+# password alone (NIST allows this at AAL2), which issues a new token.
+# Stages ("lock when it matters", owner decision 2026-12-24):
+#   'basic': password only. It can explore, record consent and set up the second lock, but it reaches no bank data.
+#   'aal2':  password and second factor. Required for every route that reads or adds bank data.
+#   'password' is the column default, so sessions from before the second factor existed are never accepted.
+STAGES = ("basic", "aal2")
+SESSION_MAX_S, SESSION_IDLE_S = 24 * 3600, 3600
 
 def _session_conn():
     conn = get_db_connection()
@@ -449,9 +466,9 @@ def _session_conn():
 
 def create_session(user_id, token_hash, stage="aal2"):
     """Stores a new session; returns its expiry (database time)."""
-    if stage not in ("aal2", "setup"):
+    if stage not in STAGES:
         raise ValueError("unknown session stage")
-    ttl = SESSION_IDLE_S if stage == "aal2" else SETUP_TTL_S
+    ttl = SESSION_IDLE_S
     conn = _session_conn()
     try:
         cursor = conn.cursor()
@@ -467,9 +484,9 @@ def create_session(user_id, token_hash, stage="aal2"):
         conn.close()
 
 def session_state(token_hash):
-    """(user_id, stage, state) for an active session, or None. state is 'active', or 'idle' for a signed-in session
-    past its hour of inactivity but within its 24 hours (it can be resumed with the password). Using an active
-    signed-in session moves its inactivity limit forward, never past the 24-hour cap."""
+    """(user_id, stage, state) for an active session, or None. state is 'active', or 'idle' for a session past its
+    hour of inactivity but within its 24 hours (an AAL2 one can be resumed with the password alone). Using an active
+    session moves its inactivity limit forward, never past the 24-hour cap."""
     conn = _session_conn()
     try:
         cursor = conn.cursor()
@@ -479,9 +496,7 @@ def session_state(token_hash):
         if not row:
             return None
         uid, stage, live, within_max = int(row[0]), row[1], bool(row[2]), bool(row[3])
-        if stage == "setup":
-            return (uid, stage, "active") if live else None
-        if stage != "aal2" or not within_max:
+        if stage not in STAGES or not within_max:
             return None
         if not live:
             return uid, stage, "idle"

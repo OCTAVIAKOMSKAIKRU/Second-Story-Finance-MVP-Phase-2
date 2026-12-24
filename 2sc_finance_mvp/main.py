@@ -15,7 +15,7 @@ from database.ingest import save_statement
 from database.receipts import match_receipt
 from security import is_locked, record_failure, reset_attempts
 from database import second_factor as mfa
-from database.db_manager import SESSION_MAX_S, SESSION_IDLE_S  # NIST AAL2 limits, the same as the API's
+from database.db_manager import SESSION_MAX_S, SESSION_IDLE_S, has_bank_data  # NIST AAL2 limits, as the API's
 from logic import totp
 from ui.theme import apply_theme, brand_header, sidebar_logo, section, empty
 from ui.components import review_ledger, saved_ledger, reflect
@@ -26,7 +26,7 @@ UPLOAD, CHECK, REFLECT, RECONCILE, VAULT = TABS = ["1 · Upload", "2 · Check", 
 DEFAULTS = dict(user_id=None, username=None, pending=None, flash=None, goto=None, db_ready=False, up_nonce=0, rc_nonce=0, err=None, epoch=0, teach=None, asked=(),
                 anon_id=new_anonymous_id(), consent=None, consent_loaded=False, new_account=False,
                 auth_stage=None, pending_uid=None, pending_name=None, setup_secret=None, show_codes=None,
-                signed_in_at=0.0, last_seen=0.0, idle=False)
+                signed_in_at=0.0, last_seen=0.0, idle=False, locked=False, locking=False)
 for k, v in DEFAULTS.items():
     st.session_state.setdefault(k, v)
 if not st.session_state.db_ready:  # schema check once per session, not on every rerun
@@ -74,6 +74,7 @@ def load_ledger(uid, rules):
     return ledger_frame(get_user_transactions(uid), rules)
 
 def read_statement(name, fb, fh, replaces=None):
+    if not st.session_state.locked: return fail(LOCK_LINE + " Add it on the Upload tab first.")
     with st.spinner("Reading each line and checking it against your running balance..."):
         data = parse_absa_robust(fb)
     if not data:
@@ -138,11 +139,14 @@ def sign_out(note=None):
     if note: st.session_state.flash = note
     st.rerun()
 
-def signed_in(uid_, name):
-    """Second factor passed: the session starts now, for at most 24 hours."""
+LOCK_LINE = "Your bank statements deserve a second lock."
+
+def signed_in(uid_, name, locked):
+    """Starts a session, for at most 24 hours. locked: signed in with the second lock (AAL2). Without it the account
+    can explore but not add bank data ("lock when it matters", owner decision 2026-12-24)."""
     now = time.time()
     st.session_state.update(user_id=uid_, username=name, auth_stage=None, pending_uid=None, pending_name=None,
-                            setup_secret=None, signed_in_at=now, last_seen=now, idle=False)
+                            setup_secret=None, signed_in_at=now, last_seen=now, idle=False, locked=locked, locking=False)
 
 def password_step(u, p):
     """The first factor. Returns the user_id or None, with the lockout applied."""
@@ -164,34 +168,44 @@ def code_step():
         good, replacement = mfa.verify(st.session_state.pending_uid, c)
         if not good: record_failure(name); st.error("That code is not right, or was already used. Try the newest code."); return
         reset_attempts(name)
-        signed_in(st.session_state.pending_uid, name)
+        signed_in(st.session_state.pending_uid, name, locked=True)
         if replacement: st.session_state.show_codes = [replacement]
         done(f"Welcome back, {name}.")
 
 def setup_step():
-    """Setting up the second factor: the key is shown once, then confirmed with a first code."""
-    brand_header("Protect your account.", "Second Story asks for a code from an authenticator app each time you sign in. "
-                 "It works offline on your phone and uses no data.")
-    uid_ = st.session_state.pending_uid
+    """Adding the second lock: an authenticator app. Its key is shown once, then confirmed with a first code."""
+    brand_header(LOCK_LINE, "Add a code from an authenticator app on your phone. It works offline and uses no data.")
+    uid_ = st.session_state.user_id or st.session_state.pending_uid
+    name = st.session_state.username or st.session_state.pending_name
     if not st.session_state.setup_secret:
         secret, msg = mfa.begin_setup(uid_)
         if not secret: st.error(msg); return
         st.session_state.setup_secret = secret
     secret = st.session_state.setup_secret
-    st.markdown("1. Install an authenticator app (Google Authenticator, Microsoft Authenticator or similar).")
-    st.link_button("2. On this phone: open it in your authenticator app", totp.setup_link(secret, st.session_state.pending_name))
-    st.markdown("Or add an account by hand with this key (time-based):")
+    st.markdown("**1. Get an authenticator app** on your phone: Google Authenticator, Microsoft Authenticator or similar.")
+    st.markdown("**2. Add Second Story to the app.** On the phone that has the app, tap:")
+    st.link_button("Add to my authenticator app", totp.setup_link(secret, name))
+    st.markdown("On a computer, or if the button does nothing: in the app, choose *enter a setup key*, pick "
+                "*time based*, and type this key **into the app**, not below:")
     st.code(totp.group(secret), language=None)
     with st.form("confirm"):
-        c = st.text_input("3. Enter the 6-digit code the app shows", max_chars=6, autocomplete="one-time-code")
-        go = st.form_submit_button("Turn on", type="primary")
+        c = st.text_input("3. Type the 6-digit code the app now shows", max_chars=48, autocomplete="one-time-code",
+                          placeholder="123456")
+        go = st.form_submit_button("Turn on the lock", type="primary")
+    if st.button("Not now" if st.session_state.user_id else "Back"):
+        st.session_state.update(locking=False, auth_stage=None, pending_uid=None, setup_secret=None); st.rerun()
     if go:
-        good, msg, codes = mfa.confirm_setup(uid_, c)
+        entered = c.replace(" ", "")
+        if not entered:
+            st.error("Enter the 6-digit code your authenticator app shows."); return
+        if len(entered) > 6 or any(ch.isalpha() for ch in entered):
+            st.error("That looks like the setup key. Type the key into your authenticator app, "
+                     "then enter the 6-digit code the app shows."); return
+        good, msg, codes = mfa.confirm_setup(uid_, entered)
         if not good: st.error(msg); return
-        signed_in(uid_, st.session_state.pending_name)
+        signed_in(uid_, name, locked=True)
         st.session_state.show_codes = codes
-        if st.session_state.new_account: done("Account ready. Start by uploading a statement.", UPLOAD)
-        done("Sign-in codes are on.")
+        done("The second lock is on. You can add your statement now.", UPLOAD)
 
 def show_codes():
     """Recovery codes, shown once: they are stored only as hashes and cannot be shown again."""
@@ -230,7 +244,7 @@ if not st.session_state.user_id:
         brand_header("Sign-in is unavailable.", "")
         st.error(mfa.NOT_CONFIGURED); st.stop()
     if st.session_state.auth_stage == "code": code_step(); st.stop()
-    if st.session_state.auth_stage == "setup": setup_step(); st.stop()
+    if st.session_state.auth_stage == "lock": setup_step(); st.stop()
     brand_header('See where your money <em class="ss">actually goes.</em>', "Your statements, checked line by line, in one private place.")
     tab_l, tab_r = st.tabs(["Login", "Register"])
     with tab_l:
@@ -239,10 +253,12 @@ if not st.session_state.user_id:
             go_in = st.form_submit_button("Login", type="primary")
         if go_in:
             uid_ = password_step(u, p)
-            if uid_:
-                stage = "code" if mfa.enabled(uid_) else "setup"
-                if stage == "setup": reset_attempts(u)
-                st.session_state.update(auth_stage=stage, pending_uid=uid_, pending_name=u); st.rerun()
+            if uid_ and mfa.enabled(uid_):
+                st.session_state.update(auth_stage="code", pending_uid=uid_, pending_name=u); st.rerun()
+            elif uid_ and has_bank_data(uid_):   # data saved before the lock existed: lock it first
+                reset_attempts(u); st.session_state.update(auth_stage="lock", pending_uid=uid_, pending_name=u); st.rerun()
+            elif uid_:
+                reset_attempts(u); signed_in(uid_, u, locked=False); done(f"Welcome back, {u}.")
     with tab_r:
         with st.form("register"):
             nu = st.text_input("Choose username", key="reg_u", help="3 to 50 characters: letters, numbers, dot, dash or underscore.")
@@ -250,13 +266,14 @@ if not st.session_state.user_id:
             make = st.form_submit_button("Create account")
         if make:
             ok, msg = register_user(nu, np_)
-            if ok:  # straight on to the second factor: one less step
-                st.session_state.update(auth_stage="setup", pending_uid=login_user(nu, np_), pending_name=nu, new_account=True)
-                st.rerun()
+            if ok:  # straight in: the lock is asked for before the first statement, not now
+                signed_in(login_user(nu, np_), nu, locked=False); st.session_state.new_account = True
+                done("Account ready. Start by uploading a statement.", UPLOAD)
             else: st.error(msg)
     st.stop()
 
 if st.session_state.show_codes: show_codes(); st.stop()
+if st.session_state.locking: setup_step(); st.stop()
 
 uid = st.session_state.user_id
 sidebar_logo(); st.sidebar.markdown(f"**User:** {st.session_state.username}")
@@ -277,48 +294,54 @@ pend = st.session_state.pending
 # ---------------- 1 UPLOAD
 with t_up:
     section("Step 1", 'Bring a statement <em class="ss">and a receipt.</em>')
-    col_pdf, col_rcpt = st.columns(2, gap="large")
-    with col_pdf:
-        st.markdown("#### Bank statement")
-        pdf = st.file_uploader("Drop your ABSA PDF statement here", type="pdf", key=f"statement_{st.session_state.up_nonce}")
-        if pdf:
-            fb = pdf.getvalue(); fh = sha(fb); existing = get_document_by_hash(uid, fh)
-            if pend and pend["hash"] == fh:
-                st.info("This statement is read and waiting for your check.")
-                if st.button("Continue to Check", type="primary", use_container_width=True): done("Your statement is ready to check.", CHECK)
-            elif existing:
-                st.warning(f"You already saved this exact file as '{existing['display_name']}'.")
-                st.caption("A fresh read replaces the saved copy only when you save it in step 2. Discarding keeps what you have.")
-                if st.button("Read it again to replace it", use_container_width=True):
-                    read_statement(pdf.name, fb, fh, replaces=existing["doc_id"])
-            elif st.button("Read and check statement", type="primary", use_container_width=True):
-                read_statement(pdf.name, fb, fh)
-        elif pend:
-            st.info(f"'{pend['name']}' is read and waiting for your check.")
-            if st.button("Continue to Check", type="primary", use_container_width=True, key="cont_check"): done("Your statement is ready to check.", CHECK)
-    with col_rcpt:
-        st.markdown("#### Receipt")
-        st.caption("Match a paid receipt to the exact payment in your ledger.")
-        use_cam = st.toggle("Take a photo instead", key="use_cam")
-        rk = st.session_state.rc_nonce
-        img = st.camera_input("Photograph the receipt", key=f"cam_{rk}") if use_cam else st.file_uploader("Upload a receipt photo", type=["jpg", "jpeg", "png"], key=f"receipt_{rk}")
-        if img:
-            ib = img.getvalue()
-            try:
-                rec = parse_receipt_ocr(ib)
-            except Exception:
-                rec = {"amount": 0.0}; st.warning("We could not read this photo automatically. Type the amount from the receipt below.")
-            amount = st.number_input("Amount on the receipt (correct it if needed)", value=float(rec["amount"]), min_value=0.0, step=0.01, format="%.2f")
-            cands = candidate_matches(df, amount) if not df.empty else pd.DataFrame()
-            if amount <= 0: st.info("Enter the amount on the receipt to find the payment.")
-            elif cands.empty: st.info("No unmatched payment of this exact amount in your ledger. Save the statement that covers this date first.")
-            else:
-                label = {int(r["id"]): f"{r['date']:%d %b %Y} · {r['description'][:40]} · R {abs(r['amount']):,.2f}" for _, r in cands.iterrows()}
-                pick = st.selectbox("Which payment is this?", list(label), format_func=label.get)
-                if st.button("Match receipt to this payment", type="primary", use_container_width=True):
-                    ok, msg = match_receipt(uid, int(pick), getattr(img, "name", None) or "receipt.jpg", f"Receipt R {amount:,.2f}", sha(ib))
-                    if ok: track("receipt_matched"); st.session_state.rc_nonce += 1; done(f"Receipt matched: {label[int(pick)]}")
-                    else: st.error(msg)
+    if not st.session_state.locked:   # lock when it matters: before the first bank data
+        st.subheader(LOCK_LINE, anchor=False)
+        st.markdown("Before your first statement, add a code from an authenticator app on your phone. "
+                    "It takes a minute, works offline and uses no data.")
+        if st.button("Add the second lock", type="primary"): st.session_state.locking = True; st.rerun()
+    else:
+        col_pdf, col_rcpt = st.columns(2, gap="large")
+        with col_pdf:
+            st.markdown("#### Bank statement")
+            pdf = st.file_uploader("Drop your ABSA PDF statement here", type="pdf", key=f"statement_{st.session_state.up_nonce}")
+            if pdf:
+                fb = pdf.getvalue(); fh = sha(fb); existing = get_document_by_hash(uid, fh)
+                if pend and pend["hash"] == fh:
+                    st.info("This statement is read and waiting for your check.")
+                    if st.button("Continue to Check", type="primary", use_container_width=True): done("Your statement is ready to check.", CHECK)
+                elif existing:
+                    st.warning(f"You already saved this exact file as '{existing['display_name']}'.")
+                    st.caption("A fresh read replaces the saved copy only when you save it in step 2. Discarding keeps what you have.")
+                    if st.button("Read it again to replace it", use_container_width=True):
+                        read_statement(pdf.name, fb, fh, replaces=existing["doc_id"])
+                elif st.button("Read and check statement", type="primary", use_container_width=True):
+                    read_statement(pdf.name, fb, fh)
+            elif pend:
+                st.info(f"'{pend['name']}' is read and waiting for your check.")
+                if st.button("Continue to Check", type="primary", use_container_width=True, key="cont_check"): done("Your statement is ready to check.", CHECK)
+        with col_rcpt:
+            st.markdown("#### Receipt")
+            st.caption("Match a paid receipt to the exact payment in your ledger.")
+            use_cam = st.toggle("Take a photo instead", key="use_cam")
+            rk = st.session_state.rc_nonce
+            img = st.camera_input("Photograph the receipt", key=f"cam_{rk}") if use_cam else st.file_uploader("Upload a receipt photo", type=["jpg", "jpeg", "png"], key=f"receipt_{rk}")
+            if img:
+                ib = img.getvalue()
+                try:
+                    rec = parse_receipt_ocr(ib)
+                except Exception:
+                    rec = {"amount": 0.0}; st.warning("We could not read this photo automatically. Type the amount from the receipt below.")
+                amount = st.number_input("Amount on the receipt (correct it if needed)", value=float(rec["amount"]), min_value=0.0, step=0.01, format="%.2f")
+                cands = candidate_matches(df, amount) if not df.empty else pd.DataFrame()
+                if amount <= 0: st.info("Enter the amount on the receipt to find the payment.")
+                elif cands.empty: st.info("No unmatched payment of this exact amount in your ledger. Save the statement that covers this date first.")
+                else:
+                    label = {int(r["id"]): f"{r['date']:%d %b %Y} · {r['description'][:40]} · R {abs(r['amount']):,.2f}" for _, r in cands.iterrows()}
+                    pick = st.selectbox("Which payment is this?", list(label), format_func=label.get)
+                    if st.button("Match receipt to this payment", type="primary", use_container_width=True):
+                        ok, msg = match_receipt(uid, int(pick), getattr(img, "name", None) or "receipt.jpg", f"Receipt R {amount:,.2f}", sha(ib))
+                        if ok: track("receipt_matched"); st.session_state.rc_nonce += 1; done(f"Receipt matched: {label[int(pick)]}")
+                        else: st.error(msg)
 
 # ---------------- 2 CHECK
 with t_check:

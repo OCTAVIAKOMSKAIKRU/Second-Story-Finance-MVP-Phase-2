@@ -165,9 +165,12 @@ def _request_token(request):
 UNAVAILABLE = ApiError(503, "unavailable", "The service cannot reach its database. Try again shortly.")
 
 
-def _current_user(request, stage="aal2"):
-    """The signed-in user. stage 'aal2' (every normal route) accepts only a fully signed-in session; stage 'setup'
-    (second-factor setup routes) accepts only the short session given to a user who has no second factor yet."""
+LOCK_REQUIRED = "Your bank statements deserve a second lock. Set it up to continue."
+
+
+def _current_user(request, need="aal2"):
+    """The signed-in user. need 'aal2' (every route that reads or adds bank data) accepts only a session signed in
+    with the second lock; need 'basic' (consent, the lock's own setup, sign-out) also accepts a password-only one."""
     token, from_cookie = _request_token(request)
     if not token or len(token) > 128:
         raise ApiError(401, "unauthenticated", "Sign in first.")
@@ -182,10 +185,8 @@ def _current_user(request, stage="aal2"):
     uid, have, state = found
     if state == "idle":
         raise ApiError(401, "idle", "You were away for over an hour. Enter your password to continue.")
-    if have != stage:
-        if have == "setup":
-            raise ApiError(403, "second_factor_setup", "Set up sign-in codes first.")
-        raise ApiError(401, "unauthenticated", "Sign in first.")
+    if need == "aal2" and have != "aal2":
+        raise ApiError(403, "lock_required", LOCK_REQUIRED)
     return uid
 
 
@@ -194,7 +195,7 @@ def endpoint(work, auth=True, reader=None):
     async def handler(request):
         try:
             if auth:
-                uid = await run_in_threadpool(_current_user, request, "setup" if auth == "setup" else "aal2")
+                uid = await run_in_threadpool(_current_user, request, "basic" if auth == "basic" else "aal2")
             else:
                 uid = None
             payload = await reader(request) if reader else None
@@ -241,7 +242,7 @@ def _session_response(uid, stage, status=201, extra=None):
 def _token_response(token, expires, stage, status=201, extra=None):
     body = {"token": token, "expires_at": expires, "stage": stage, **(extra or {})}
     resp = ok(body, status)
-    max_age = SESSION_TTL_S if stage == "aal2" else db.SETUP_TTL_S
+    max_age = SESSION_TTL_S
     resp.set_cookie(SESSION_COOKIE, token, max_age=max_age, path="/api/", httponly=True, secure=True, samesite="strict")
     return resp
 
@@ -259,10 +260,11 @@ def _idle_session_of(request, uid):
 
 
 def sign_in(request, data):
-    """Password, then the second factor (NIST AAL2). Answers:
-    - stage 'aal2': signed in. A user who signed in with a recovery code also gets its replacement, shown once.
-    - stage 'setup': the password was right but the account has no second factor yet; the short session it gets can
-      only set one up (POST /second-factor).
+    """Password, then the second lock if the account has one (NIST AAL2). Answers:
+    - stage 'aal2': signed in with the lock. A user who used a recovery code also gets its replacement, shown once.
+    - stage 'basic': the account has no lock yet. The session can explore, record consent and set up the lock, and
+      reaches no bank data ("lock when it matters"). lock_required_now is true when the account already holds bank
+      data, so the client asks for the lock straight away.
     An idle session (over an hour unused, within its 24 hours) is resumed with the password alone when the request
     also carries that session's token, as NIST allows at AAL2."""
     username, password = _str(data, "username", 50), _str(data, "password", 200)
@@ -289,7 +291,7 @@ def sign_in(request, data):
                 return _token_response(new, expires, "aal2")
         if not mfa.enabled(uid):
             security.reset_attempts(username)
-            return _session_response(uid, "setup")
+            return _session_response(uid, "basic", extra={"lock_required_now": db.has_bank_data(uid)})
         if not code:
             raise ApiError(401, "code_required", "Enter the 6-digit code from your authenticator app, or a recovery code.")
         good, replacement = mfa.verify(uid, code)
@@ -304,7 +306,7 @@ def sign_in(request, data):
 
 
 def begin_second_factor(request, uid):
-    """Starts setup: returns the authenticator key, once. Only for the short setup session."""
+    """Starts setting up the second lock: returns the authenticator key, once. For an account with no lock yet."""
     try:
         secret, msg = mfa.begin_setup(uid)
         name = db.username_of(uid)
@@ -317,7 +319,7 @@ def begin_second_factor(request, uid):
 
 
 def confirm_second_factor(request, uid, data):
-    """Confirms setup with a first code. Ends the setup session and signs the user in with a new token; the
+    """Confirms the lock with a first code. Ends the password-only session and signs in with a new AAL2 token; the
     recovery codes in the answer are shown this once and stored only as hashes."""
     code = _str(data, "code", 10)
     try:
@@ -543,10 +545,10 @@ ROUTES = [
     Route("/openapi.json", endpoint(openapi, auth=False), methods=["GET"]),
     Route("/users", endpoint(register, auth=False, reader=read_json), methods=["POST"]),
     Route("/sessions", endpoint(sign_in, auth=False, reader=read_json), methods=["POST"]),
-    Route("/sessions/current", endpoint(sign_out), methods=["DELETE"]),
-    Route("/second-factor", endpoint(second_factor_status), methods=["GET"]),
-    Route("/second-factor", endpoint(begin_second_factor, auth="setup"), methods=["POST"]),
-    Route("/second-factor/confirm", endpoint(confirm_second_factor, auth="setup", reader=read_json), methods=["POST"]),
+    Route("/sessions/current", endpoint(sign_out, auth="basic"), methods=["DELETE"]),
+    Route("/second-factor", endpoint(second_factor_status, auth="basic"), methods=["GET"]),
+    Route("/second-factor", endpoint(begin_second_factor, auth="basic"), methods=["POST"]),
+    Route("/second-factor/confirm", endpoint(confirm_second_factor, auth="basic", reader=read_json), methods=["POST"]),
     Route("/transactions", endpoint(transactions), methods=["GET"]),
     Route("/transactions/{tx_id}", endpoint(relabel, reader=read_json), methods=["PATCH"]),
     Route("/summary", endpoint(summary), methods=["GET"]),
@@ -560,8 +562,8 @@ ROUTES = [
     Route("/rules", endpoint(remember_rule, reader=read_json), methods=["POST"]),
     Route("/rules/preview", endpoint(preview_rule, reader=read_json), methods=["POST"]),
     Route("/rules/{rule_id}", endpoint(forget_rule), methods=["DELETE"]),
-    Route("/consent", endpoint(consent), methods=["GET"]),
-    Route("/consent", endpoint(decide_consent, reader=read_json), methods=["PUT"]),
+    Route("/consent", endpoint(consent, auth="basic"), methods=["GET"]),
+    Route("/consent", endpoint(decide_consent, auth="basic", reader=read_json), methods=["PUT"]),
 ]
 
 api = Starlette(routes=ROUTES)
