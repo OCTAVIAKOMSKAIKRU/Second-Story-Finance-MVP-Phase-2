@@ -58,6 +58,25 @@ input[type=file]{padding:.6rem;font-size:.95rem}
 .acts{display:grid;gap:.4rem;margin:.5rem 0 0}
 .acts button{min-height:2.75rem;padding:.4rem .8rem;font:inherit;font-size:.9rem;text-align:left;border-radius:.6rem;
   border:1px solid rgba(51,59,48,.35);background:#fff;color:var(--dark);cursor:pointer}
+.pills{display:flex;gap:.4rem;overflow-x:auto;padding:.25rem 0 .5rem;margin:0 0 .5rem;scrollbar-width:none}
+.pills button{flex:none;min-height:2.75rem;padding:0 1rem;border-radius:99px;border:1px solid rgba(51,59,48,.35);background:#fff;
+  color:var(--dark);font:400 .72rem ui-monospace,Menlo,monospace;letter-spacing:.08em;text-transform:uppercase;cursor:pointer}
+.pills button[aria-pressed=true]{background:var(--dark);border-color:var(--dark);color:var(--cream)}
+.kpis{list-style:none;padding:0;margin:1rem 0;display:grid;grid-template-columns:repeat(2,1fr);gap:.5rem}
+.kpis li{background:#fff;border:1px solid var(--line);border-radius:.8rem;padding:.7rem .8rem;font-size:.8rem;color:var(--muted)}
+.kpis b{display:block;font-size:1.25rem;color:var(--dark);font-variant-numeric:tabular-nums}
+.kpis li.neg b{color:var(--neg)}
+h2.sub{margin:1.5rem 0 .5rem}
+.bars{list-style:none;padding:0;margin:0}
+.bars li{margin:0 0 .7rem}.bars .row{font-size:.92rem}
+.bars i{display:block;height:.5rem;margin-top:.25rem;background:var(--clay);border-radius:.25rem;min-width:2px}
+.example{font-style:italic;color:var(--dark)}
+.lines select{width:100%;min-height:2.75rem;margin-top:.5rem;padding:.4rem .6rem;font:inherit;font-size:.92rem;border-radius:.6rem;
+  border:1px solid rgba(51,59,48,.35);background:#fff;color:var(--dark)}
+.saving{font-size:.8rem;color:var(--muted)}
+.plain{list-style:none;padding:0;margin:.25rem 0 0}.plain li{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.5rem 0;border-bottom:1px solid var(--line)}
+.plain .link{margin:0;min-height:2.75rem}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}.two .btn{margin-top:.5rem}
 .card.calm{background:var(--hit);border-color:var(--line)}
 .card.calm h2{margin-bottom:.5rem}.card.calm p{color:var(--ink)}
 .warn{margin:1rem 0 0;padding:.8rem 1rem;border-left:3px solid var(--clay);background:#fff;border-radius:.4rem;font-size:.92rem;color:var(--ink)}

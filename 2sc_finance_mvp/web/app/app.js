@@ -153,6 +153,7 @@
     $('#home-lock').hidden = s.stage !== 'basic';
     $('#home-passkey').hidden = !(s.stage === 'aal2' && state.canPasskey && s.lock && s.lock.passkeys === 0);
     $('#home-codes').hidden = !(s.stage === 'aal2' && s.lock && s.lock.enabled);
+    $('#home-money').hidden = s.stage !== 'aal2';
     if (s.lock) $('#home-codes-left').textContent = s.lock.recovery_left === 1 ? '1 unused code left.' : s.lock.recovery_left + ' unused codes left.';
     show('home', opts);
   }
@@ -219,6 +220,140 @@
     const list = $('#st-lines'); list.textContent = '';
     ordered.slice(0, st().shown).forEach(l => list.append(lineItem(l)));
     $('#st-more').hidden = ordered.length <= st().shown;
+  }
+
+  // ---------- Reflect, ledger, settings ----------
+
+  const monthLabel = m => m === 'all' ? 'All months' : new Date(m + '-01T00:00:00').toLocaleDateString('en-ZA', { month: 'short', year: 'numeric' });
+
+  function pills(box, months, current, attr) {
+    box.textContent = '';
+    ['all'].concat(months).forEach(m => {
+      const b = el('button', '', monthLabel(m));
+      b.type = 'button'; b.dataset[attr] = m; b.setAttribute('aria-pressed', String(m === current));
+      box.append(b);
+    });
+  }
+
+  function drawReflect() {
+    const { data, month } = state.rf;
+    pills($('#rf-months'), data.months, month, 'rfMonth');
+    const p = data.periods[month];
+    const k = $('#rf-kpis'); k.textContent = '';
+    [['Income', rand(p.income), ''], ['Real spending', rand(p.spend), ''],
+     ['Net saved', (p.net < 0 ? '−' : '') + rand(p.net), p.net < 0 ? 'neg' : ''], ['Savings rate', p.rate.toFixed(1) + '%', p.rate < 0 ? 'neg' : '']]
+      .forEach(([label, v, cls]) => { const li = el('li', cls); li.append(el('b', '', v), label); k.append(li); });
+    const bars = $('#rf-bars'); bars.textContent = '';
+    const cats = Object.entries(p.by_cat).sort((a, b) => b[1] - a[1]);
+    const top = cats.length ? cats[0][1] : 1;
+    if (!cats.length) bars.append(el('li', 'muted', 'No spending in this period.'));
+    cats.forEach(([c, v]) => {
+      const li = el('li'), row = el('div', 'row');
+      row.append(el('span', '', c), el('span', 'amt', rand(v)));
+      const bar = el('i'); bar.style.width = Math.max(1, v / top * 100) + '%';
+      li.append(row, bar); bars.append(li);
+    });
+    const notes = [];
+    if (p.returned) notes.push(`${rand(p.returned)} came back as reversals and is taken off spending.`);
+    if (p.other_credits) notes.push(`${rand(p.other_credits)} came in that is not counted as income (Other Credits).`);
+    const aside = Object.entries(p.set_aside || {});
+    if (aside.length) notes.push('Set aside, not spending: ' + aside.map(([c, v]) => `${c} ${rand(v)}`).join(', ') + '.');
+    $('#rf-aside').textContent = notes.join(' ');
+    const q = data.income_question;
+    $('#rf-income-q').hidden = !q;
+    if (q) $('#rf-q-line').textContent = `${q.example} · ${rand(q.amount)} · ${q.months > 1 ? 'seen in ' + q.months + ' months' : 'seen once'}`;
+  }
+
+  async function openReflect(opts) {
+    const r = await api('GET', '/summary');
+    if (r.error) return r.error.code === 'lock_required' ? show('lock', { alert: r.error.message }) : fail(r.error.message);
+    if (!r.data.months.length) return home({ note: 'Your months appear once a statement is saved. Start with Check a statement.' });
+    state.rf = { data: r.data, month: (state.rf && r.data.periods[state.rf.month]) ? state.rf.month : 'all' };
+    drawReflect();
+    show('reflect', opts);
+  }
+
+  async function answerIncome(category, note) {
+    const q = state.rf && state.rf.data.income_question;
+    if (!q) return;
+    const r = await api('POST', '/rules', { pattern: q.pattern, category, relabel: true });
+    if (r.error) return fail(r.error.message);
+    return openReflect({ note: note(r.data.lines_relabelled) });
+  }
+
+  function ledgerItem(t) {
+    const li = el('li');
+    const row = el('div', 'row');
+    row.append(el('span', 'desc', t.description), el('span', 'amt' + (t.amount < 0 ? ' neg' : ''), (t.amount < 0 ? '−' : '') + rand(t.amount)));
+    li.append(row, el('div', 'meta', dateLabel(t.date) + (t.receipt_matched ? ' · receipt matched' : '')));
+    const sel = el('select');
+    sel.dataset.tx = t.id;
+    sel.setAttribute('aria-label', 'Category for ' + t.description);
+    state.lg.cats.forEach(c => { const o = el('option', '', c); o.selected = c === t.category; sel.append(o); });
+    li.append(sel, el('span', 'saving'));
+    return li;
+  }
+
+  function drawLedger() {
+    const { tx, month, shown } = state.lg;
+    const months = [...new Set(tx.map(t => t.date.slice(0, 7)))].sort();
+    pills($('#lg-months'), months, month, 'lgMonth');
+    const list = tx.filter(t => month === 'all' || t.date.startsWith(month));
+    const box = $('#lg-lines'); box.textContent = '';
+    list.slice(0, shown).forEach(t => box.append(ledgerItem(t)));
+    $('#lg-more').hidden = list.length <= shown;
+  }
+
+  async function openLedger(opts) {
+    const r = await api('GET', '/transactions');
+    if (r.error) return r.error.code === 'lock_required' ? show('lock', { alert: r.error.message }) : fail(r.error.message);
+    if (!r.data.transactions.length) return home({ note: 'Your ledger fills up once a statement is saved.' });
+    state.lg = { tx: r.data.transactions, cats: r.data.categories, month: 'all', shown: PAGE };
+    drawLedger();
+    show('ledger', opts);
+  }
+
+  async function relabel(sel) {
+    const t = state.lg.tx.find(x => String(x.id) === sel.dataset.tx);
+    const before = t.category, after = sel.value, tag = sel.nextElementSibling;
+    sel.disabled = true; tag.textContent = 'Saving…';
+    const r = await api('PATCH', '/transactions/' + t.id, { category: after });
+    sel.disabled = false;
+    if (r.error) { sel.value = before; tag.textContent = ''; return fail(r.error.message + ' The line keeps its old category.'); }
+    t.category = after; tag.textContent = 'Saved';
+  }
+
+  async function openSettings(opts) {
+    const [pk, cs] = await Promise.all([api('GET', '/passkeys'), api('GET', '/consent')]);
+    const list = $('#set-passkeys'); list.textContent = '';
+    if (pk.error) list.append(el('li', 'muted', pk.error.message));
+    else if (!pk.data.passkeys.length) list.append(el('li', 'muted', 'None yet. Sign in with a code for now.'));
+    else pk.data.passkeys.forEach(k => {
+      const li = el('li'), txt = el('span', '', `${k.name} · added ${dateLabel(String(k.created_at).slice(0, 10))}`);
+      const b = el('button', 'link', 'Remove'); b.type = 'button'; b.dataset.removePasskey = k.passkey_id; b.dataset.name = k.name;
+      li.append(txt, b); list.append(li);
+    });
+    if (!cs.error) {
+      const t = cs.data.text, d = cs.data.decision;
+      $('#set-consent-title').textContent = t.title;
+      $('#set-consent-body').textContent = t.body;
+      $('#set-consent-never').textContent = t.never;
+      const current = d && d.version === cs.data.current_version;
+      $('#set-consent-now').textContent = !current ? 'You have not answered yet. It stays off until you say yes.'
+        : d.granted ? 'Now: on. You can turn it off at any time.' : 'Now: off.';
+    }
+    $('#home-codes').hidden = !(state.session && state.session.lock && state.session.lock.enabled);
+    if (state.session && state.session.lock) {
+      const n = state.session.lock.recovery_left;
+      $('#home-codes-left').textContent = n === 1 ? '1 unused code left.' : n + ' unused codes left.';
+    }
+    show('settings', opts);
+  }
+
+  async function decideConsent(granted) {
+    const r = await api('PUT', '/consent', { granted });
+    if (r.error) return fail(r.error.message);
+    return openSettings({ note: granted ? 'Thank you. Usage counts are on.' : 'Understood. Nothing about your use is sent.' });
   }
 
   function showCodes(codes, note) {
@@ -290,6 +425,15 @@
     'back-home'() { state.st = null; return refresh(); },
 
     'more-lines'() { st().shown += PAGE; drawLines(); },
+
+    'open-reflect'() { return openReflect(); },
+    'open-ledger'() { return openLedger(); },
+    'open-settings'() { return openSettings(); },
+    'more-ledger'() { state.lg.shown += PAGE; drawLedger(); },
+    'income-yes'() { return answerIncome('Monthly Income', n => `Income counted: ${n} line${n === 1 ? '' : 's'} now Monthly Income. Future statements follow.`); },
+    'income-no'() { return answerIncome('Other Credits', () => 'Noted. Lines like this stay Other Credits, and you will not be asked again.'); },
+    'consent-yes'() { return decideConsent(true); },
+    'consent-no'() { return decideConsent(false); },
 
     'keep-saved'() { state.st = null; return refresh({ note: 'Nothing changed. Your saved copy is as it was.' }); },
 
@@ -439,6 +583,7 @@
   }
 
   document.addEventListener('change', e => {
+    if (e.target.matches('select[data-tx]')) { relabel(e.target); return; }
     if (e.target.id === 'st-file' && e.target.files[0]) {
       const n = e.target.files[0].size;
       $('#st-size').textContent = n > MAX_PDF ? `${kb(n)}: over the 10 MB limit.` : `${kb(n)}. Checking it uses about that much data.`;
@@ -446,6 +591,23 @@
   });
 
   document.addEventListener('click', e => {
+    const mb = e.target.closest('[data-rf-month],[data-lg-month]');
+    if (mb) {
+      if (mb.dataset.rfMonth) { state.rf.month = mb.dataset.rfMonth; drawReflect(); }
+      else { state.lg.month = mb.dataset.lgMonth; state.lg.shown = PAGE; drawLedger(); }
+      return;
+    }
+    const rm = e.target.closest('[data-remove-passkey]');
+    if (rm) {
+      if (!window.confirm(`Remove ${rm.dataset.name}? It will no longer sign you in.`)) return;
+      busy(rm, async () => {
+        const r = await api('DELETE', '/passkeys/' + rm.dataset.removePasskey);
+        if (r.error) return fail(r.error.message);
+        const s = await api('GET', '/sessions/current'); if (s.status === 200) state.session = s.data;
+        return openSettings({ note: `${rm.dataset.name} removed.` });
+      });
+      return;
+    }
     const dec = e.target.closest('[data-decide]');
     if (dec && st()) {
       const [i, a] = [Number(dec.dataset.decide.split('|')[0]), dec.dataset.decide.slice(dec.dataset.decide.indexOf('|') + 1)];

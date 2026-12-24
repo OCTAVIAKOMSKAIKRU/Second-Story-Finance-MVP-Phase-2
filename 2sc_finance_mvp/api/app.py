@@ -28,7 +28,7 @@ from database import passkeys
 from database import second_factor as mfa
 from database.ingest import save_statement
 from database.receipts import match_receipt
-from logic.analytics import CONSENT_VERSION, PURPOSE
+from logic.analytics import CONSENT_VERSION, PURPOSE, CONSENT_TEXT
 from logic import totp
 from logic.categorize import ALL_CATEGORIES
 from logic.parsers import parse_absa_robust
@@ -473,7 +473,7 @@ def transactions(request, uid):
              balance=float(r["balance"]), category=r["category"], receipt_matched=bool(r.get("receipt_matched", 0)),
              doc_id=int(r["doc_id"]) if pd.notna(r.get("doc_id")) else None)
         for _, r in df.sort_values(["date", "id"], ascending=[False, False]).iterrows()]
-    return ok({"transactions": rows})
+    return ok({"transactions": rows, "categories": ALL_CATEGORIES})
 
 
 def relabel(request, uid, data):
@@ -636,7 +636,7 @@ def forget_rule(request, uid):
 
 def consent(request, uid):
     d = db.get_consent(uid, PURPOSE)
-    return ok({"purpose": PURPOSE, "current_version": CONSENT_VERSION, "decision": d})
+    return ok({"purpose": PURPOSE, "current_version": CONSENT_VERSION, "decision": d, "text": CONSENT_TEXT})
 
 
 def decide_consent(request, uid, data):

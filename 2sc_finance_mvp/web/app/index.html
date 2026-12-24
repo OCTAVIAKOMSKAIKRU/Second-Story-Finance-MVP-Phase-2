@@ -167,13 +167,69 @@
       <button type="button" class="btn primary" data-action="open-statement">Check a statement</button>
       <p class="hint">Your months and receipts are in the full app for now. <a href="/">Open the full app</a></p>
     </div>
+    <div id="home-money" class="card" hidden>
+      <h2>Your money</h2>
+      <p id="home-money-line">What came in, what went out, and what you kept.</p>
+      <button type="button" class="btn primary" data-action="open-reflect">See your months</button>
+      <button type="button" class="btn" data-action="open-ledger">Your ledger, line by line</button>
+    </div>
+    <p class="switch"><button type="button" class="link" data-action="open-settings">Settings</button>
+      <button type="button" class="link" data-action="sign-out">Sign out</button></p>
+  </section>
+
+  <!-- Reflect: one month or all -->
+  <section data-view="reflect" hidden>
+    <h1>What it really <em>looks like.</em></h1>
+    <div class="pills" id="rf-months" role="group" aria-label="Choose a month"></div>
+    <div id="rf-income-q" class="card calm" hidden>
+      <h2>No income is counted yet</h2>
+      <p>Only lines labelled Monthly Income count, because money coming in is not always income. Is this your salary or regular income?</p>
+      <p class="example" id="rf-q-line"></p>
+      <button type="button" class="btn primary" data-action="income-yes">Yes, count it as income</button>
+      <button type="button" class="btn" data-action="income-no">No, it is not income</button>
+    </div>
+    <ul class="kpis" id="rf-kpis"></ul>
+    <h2 class="sub">Where it went</h2>
+    <ol class="bars" id="rf-bars"></ol>
+    <p class="hint" id="rf-aside"></p>
+    <button type="button" class="link" data-action="back-home">Back</button>
+  </section>
+
+  <!-- Ledger: every saved line, relabel in place -->
+  <section data-view="ledger" hidden>
+    <h1>Your ledger, <em>line by line.</em></h1>
+    <p class="lead">Change a category and it is saved at once. A label is your note on the line; only Monthly Income counts as income.</p>
+    <div class="pills" id="lg-months" role="group" aria-label="Choose a month"></div>
+    <ol class="lines" id="lg-lines"></ol>
+    <button type="button" class="btn" data-action="more-ledger" id="lg-more" hidden>Show more lines</button>
+    <button type="button" class="link" data-action="back-home">Back</button>
+  </section>
+
+  <!-- Settings -->
+  <section data-view="settings" hidden>
+    <h1>Settings</h1>
+    <div class="card">
+      <h2>Fingerprint sign-in</h2>
+      <ul class="plain" id="set-passkeys"></ul>
+      <button type="button" class="btn" data-action="add-passkey" data-needs-passkey>Add this device</button>
+    </div>
     <div id="home-codes" class="card" hidden>
       <h2>Recovery codes</h2>
       <p id="home-codes-left"></p>
       <p>Lost them, or did someone else see them? Get new ones: every old code stops working at once.</p>
       <button type="button" class="btn" data-action="replace-codes">Replace my recovery codes</button>
     </div>
-    <button type="button" class="link" data-action="sign-out">Sign out</button>
+    <div class="card" id="set-consent">
+      <h2 id="set-consent-title">Usage counts</h2>
+      <p id="set-consent-body"></p>
+      <p id="set-consent-never"></p>
+      <p class="hint" id="set-consent-now"></p>
+      <div class="two">
+        <button type="button" class="btn" data-action="consent-yes">Yes, share usage counts</button>
+        <button type="button" class="btn" data-action="consent-no">No, thanks</button>
+      </div>
+    </div>
+    <button type="button" class="link" data-action="back-home">Back</button>
   </section>
 </main>
 </body>
