@@ -37,6 +37,8 @@ exactly those, and the runtime account should be able to read exactly those.
 | Database | Stays on Clever Cloud, or moves to Cloud SQL | stays for now; moving is its own decision |
 | Who can open the app | The app has its own login | public URL, app login only |
 | Budget | standard C4 | a budget with alerts before step 1 |
+| The address | One site serves all three parts: `/` opens the phone app (`/app/`), the full app is at `/full/`, the API at `/api/v1/`. Keeping them on one origin keeps the sign-in cookie same-site (`SameSite=Strict`, no CORS) and one passkey domain | a finance subdomain of the Second Story domain (for example `finance.<your domain>`), the whole service behind it; no separate `api.` subdomain |
+| Passkey domain (`SS_PASSKEY_RP_ID`) | A passkey belongs to the domain it was made on. The finance subdomain keeps passkeys to Finance; the parent domain would let the other Second Story products share them later. It cannot be changed after real users add passkeys without each of them adding one again | decide before the first real user; the finance subdomain unless shared sign-in across products is wanted |
 
 Then, in your own shell only:
 
@@ -212,7 +214,7 @@ Why these settings:
   That covers Streamlit's websocket, which the Cloud Run service's own `--timeout=3600` (step 6) also allows.
 - The load balancer cannot tell whether the service is healthy (same document) unless Cloud Run service health or
   outlier detection is set up: test each new revision before sending traffic to it.
-- The rules never match the websocket (`/_stcore/stream`) or the app's static files, so normal use is not throttled.
+- The rules never match the websocket (`/full/_stcore/stream`) or the app's static files, so normal use is not throttled.
   Sign-in and registration are stricter than the app's own limits for one address; the app's limits (lockout per
   username, 20 new accounts per ten minutes for the service) stay as a second layer.
 - `--enforce-on-key=ip` counts per client address as the load balancer sees it. Many South African mobile users share

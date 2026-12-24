@@ -32,19 +32,31 @@ def _static_gzip():
 
 
 def test_static_files_are_compressed_when_the_browser_accepts_gzip():
-    headers, body = _call(_static_gzip(), "http", "/static/js/index.js")
+    from serve import STATIC
+    headers, body = _call(_static_gzip(), "http", STATIC + "js/index.js")
     assert headers.get(b"content-encoding") == b"gzip"
     assert gzip.decompress(body) == BODY and len(body) < len(BODY) / 10
 
 
 def test_static_files_stay_plain_without_accept_encoding():
-    headers, body = _call(_static_gzip(), "http", "/static/js/index.js", accept="identity")
+    from serve import STATIC
+    headers, body = _call(_static_gzip(), "http", STATIC + "js/index.js", accept="identity")
     assert b"content-encoding" not in headers and body == BODY
 
 
 def test_other_paths_and_the_websocket_pass_through():
+    from serve import FULL, STATIC
     app = _static_gzip()
-    for path in ("/", "/_stcore/health", "/media/receipt.png", "/static/media/Icons.woff2", "/static/logo.PNG"):
+    for path in ("/", FULL + "/_stcore/health", FULL + "/media/receipt.png", STATIC + "media/Icons.woff2", STATIC + "logo.PNG",
+                 "/app/app.js"):
         headers, body = _call(app, "http", path)
         assert b"content-encoding" not in headers and body == BODY, path
     assert app.app is _plain  # websocket and lifespan scopes go straight to the wrapped app
+
+
+def test_the_address_opens_the_phone_app_and_streamlit_moves_to_full():
+    import asyncio
+    from serve import FULL, STATIC, front_door
+    assert FULL == "/full" and STATIC == "/full/static/"     # from .streamlit/config.toml
+    r = asyncio.run(front_door(None))
+    assert r.status_code == 302 and r.headers["location"] == "/app/"

@@ -8,3 +8,8 @@ textColor = "#333B30"
 
 [client]
 toolbarMode = "minimal"
+
+# The full (desktop) app lives at /full/. The address itself (/) opens the phone app at /app/; the API stays at
+# /api/v1/. serve.py reads this value, so the redirect and compression follow it.
+[server]
+baseUrlPath = "full"

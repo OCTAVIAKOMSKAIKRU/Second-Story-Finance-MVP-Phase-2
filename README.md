@@ -77,8 +77,12 @@ Create or update the schema (back up an existing database first), then run:
 cd 2sc_finance_mvp
 alembic upgrade head --sql   # optional: print the SQL, changing nothing
 alembic upgrade head
-streamlit run main.py
+streamlit run serve.py
 ```
+
+Open `http://localhost:8501`: the address opens the phone app (`/app/`). The full app, with receipts and the desktop
+view, is at `http://localhost:8501/full/`, and the API at `/api/v1/`. All three are one site, so one sign-in cookie
+and one passkey domain cover them.
 
 After pulling a change that adds a migration, run `alembic upgrade head` again. The app checks the schema version at
 start and stops with that instruction if the database is behind; it never changes the schema itself. Reading receipt
