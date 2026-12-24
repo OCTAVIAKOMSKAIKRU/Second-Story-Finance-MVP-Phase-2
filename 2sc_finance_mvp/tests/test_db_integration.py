@@ -9,6 +9,8 @@ import pytest
 if os.getenv("SS_TEST_DB") != "1":
     pytest.skip("set SS_TEST_DB=1 and point DB_* at a disposable database", allow_module_level=True)
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+from cryptography.fernet import Fernet
+os.environ.setdefault("SS_TOTP_KEY", Fernet.generate_key().decode())   # a throwaway key for the test database only
 import pandas as pd
 from database import db_manager as db
 from database.ingest import save_statement
