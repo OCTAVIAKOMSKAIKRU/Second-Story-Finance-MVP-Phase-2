@@ -35,7 +35,8 @@ tx(1, "2026-01-01", "OPENING", 0.0, 9000); tx(2, "2026-01-02", "SALARY ACME PAYR
 tx(4, "2026-01-04", "CHECKERS", -1000.0, 16000); tx(5, "2026-02-02", "SALARY ACME PAYROLL", 10000.0, 26000, "Internal Transfers"); tx(6, "2026-02-03", "RENT", -7000.0, 19000)
 
 def boot():
-    stub("logic.parsers", parse_absa_robust=lambda b: [], parse_receipt_ocr=lambda b: {"text": "", "amount": 0.0})
+    stub("logic.parsers", parse_absa_robust=lambda b: [], read_statement_pdf=lambda b: ([], "not_absa"),
+         STATEMENT_PROBLEMS={"not_absa": "x"}, parse_receipt_ocr=lambda b: {"text": "", "amount": 0.0})
     stub("database.db_manager", init_db=lambda: True, login_user=lambda u, p: 1, register_user=lambda u, p: (True, "ok"), get_user_transactions=lambda uid: ROWS,
          get_user_documents=lambda uid: [dict(doc_id=1, display_name="Statement: Jan 26", upload_date=datetime.datetime(2026, 2, 1))], get_document_by_hash=lambda u, h: None,
          delete_document_bundle=lambda *a: (True, "ok"), rename_document=lambda *a: (True, "ok"), update_mysql_records=lambda df, uid: (len(df), "ok"), get_db_connection=lambda: None,
@@ -48,7 +49,7 @@ def boot():
          NOT_CONFIGURED="Sign-in codes are not configured on this server.",
          begin_setup=lambda uid: ("JBSWY3DPEHPK3PXP", "Started."),
          confirm_setup=lambda uid, c: (True, "on", ["AAAA-BBBB-CCCC-DDDD-EEEE"]) if c == "123456" else (False, "That code is not right.", []),
-         verify=lambda uid, c: (c == "123456", None), why_refused=lambda uid, c: "wrong_code")
+         verify=lambda uid, c: (c == "123456", None), why_refused=lambda uid, c: "wrong_code", REFUSED={"wrong_code": "That code is not right."})
     stub("database.ingest", save_statement=lambda *a: dict(doc_id=1, inserted=0, already_in_ledger=0), describe_failure=lambda e: type(e).__name__); stub("database.receipts", match_receipt=lambda *a: (True, "ok"))
 
 def signed_in(at, age_s=0, idle_s=0, locked=True):

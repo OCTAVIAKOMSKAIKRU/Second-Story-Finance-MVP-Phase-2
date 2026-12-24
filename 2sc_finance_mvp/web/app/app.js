@@ -21,8 +21,42 @@
     el.hidden = !text;
   }
 
+  // ---------- first visit: an honest step counter, and picking up where you left off ----------
+
+  const STEPS = ['Account', 'Second lock', 'First statement'];
+
+  // Which of the three first-visit steps a screen is, or 0. Only for an account with no statement saved yet
+  // (lock_required_now is true once any bank data exists), and never on the example.
+  function stepFor(view) {
+    if (view === 'register') return 1;
+    const s = state.session;
+    if (!s || s.lock_required_now || state.example) return 0;
+    if (['lock', 'totp', 'codes'].includes(view)) return s.stage === 'basic' ? 2 : 0;
+    if (view === 'home') return s.stage === 'aal2' ? 3 : 2;
+    if (view === 'statement') return 3;
+    return 0;
+  }
+
+  function drawStepper(view) {
+    const n = stepFor(view), box = $('#stepper');
+    box.hidden = !n;
+    if (!n) return;
+    $('#stepper-text').textContent = `Step ${n} of 3 · ${STEPS[n - 1]}`;
+    $$('#stepper .stepper-bar li').forEach((li, i) => { li.className = i < n - 1 ? 'done' : i === n - 1 ? 'now' : ''; });
+  }
+
+  // The screen's name only, in the address after #: a refresh returns to it. Never sent to the server, nothing stored.
+  const remember = v => history.replaceState(null, '', '#' + v);
+  const lastView = () => location.hash.slice(1);
+  const clearLast = () => history.replaceState(null, '', location.pathname);
+  const RESUMABLE = new Set(['register', 'example', 'totp', 'codes', 'statement', 'reflect', 'ledger', 'settings']);
+
   function show(view, { alert, note } = {}) {
+    if (view !== 'reflect') state.example = false;
     $$('[data-view]').forEach(s => { s.hidden = s.dataset.view !== view; });
+    drawStepper(view);
+    const here = state.example ? 'example' : view;
+    if (RESUMABLE.has(here)) remember(here); else if (view !== 'loading') clearLast();
     message('alert', alert);
     message('note', note);
     const h = $(`[data-view="${view}"] h1`);
@@ -132,11 +166,21 @@
 
   // ---------- where the session stands ----------
 
+  // On opening the page, return to the screen this tab was on, where that is safe to redo.
+  const RESUME = {
+    totp: () => state.session.stage === 'basic' ? actions['start-totp']() : home({}),
+    statement: () => actions['open-statement']({ note: 'Choose the file again: a refresh clears it from this page. Nothing was saved.' }),
+    reflect: () => openReflect(), ledger: () => openLedger(), settings: () => openSettings(),
+    codes: () => home({ note: 'Your recovery codes are shown only once. If you did not save them, get new ones in Settings.' }),
+  };
+
   async function refresh(opts = {}) {
     const r = await api('GET', '/sessions/current');
+    const last = opts.resume ? lastView() : null;
     if (r.status === 200) {
       state.session = r.data;
       if (r.data.stage === 'basic' && r.data.lock_required_now) return show('lock', opts);
+      if (RESUME[last]) return RESUME[last]();
       return home(opts);
     }
     if (r.error && r.error.code === 'idle') {
@@ -144,6 +188,8 @@
       return show('password', opts);
     }
     if (r.status === 0 || r.status >= 500) return show('welcome', { alert: r.error.message });
+    if (last === 'example') return openExample();
+    if (last === 'register') return show('register');
     show('welcome', opts);
   }
 
@@ -165,7 +211,7 @@
     $('#st-pick').reset();
     $('#st-pick').hidden = false;
     $('#st-result').hidden = true;
-    $('#st-size').textContent = 'Up to 10 MB. It is read on our server and kept only if you save it.';
+    $('#st-size').textContent = 'Up to 10 MB. The PDF itself is never stored: its lines are read on our server and kept only if you save them.';
     show('statement', opts);
   }
 
@@ -259,12 +305,54 @@
     const aside = Object.entries(p.set_aside || {});
     if (aside.length) notes.push('Set aside, not spending: ' + aside.map(([c, v]) => `${c} ${rand(v)}`).join(', ') + '.');
     $('#rf-aside').textContent = notes.join(' ');
-    const q = data.income_question;
+    const q = state.example ? null : data.income_question;
+    $('#rf-example').hidden = $('#rf-example-cta').hidden = !state.example;
     $('#rf-income-q').hidden = !q;
     if (q) $('#rf-q-line').textContent = `${q.example} · ${rand(q.amount)} · ${q.months > 1 ? 'seen in ' + q.months + ' months' : 'seen once'}`;
   }
 
+  // The example: made-up months in the same shape as /summary. Totals are worked out from the lines, so they add up.
+  const EXAMPLE = {
+    income: { '2026-08': 18500, '2026-09': 18500, '2026-10': 19200 },
+    other: { '2026-10': 500 },
+    aside: 1000,
+    cats: {
+      '2026-08': { 'Rent & Accommodation': 6500, 'Groceries & Essentials': 3120.40, 'Transport & Travel': 1480, 'Health & Insurance': 1150,
+                   'Entertainment': 640, 'Bank Fees': 214.50, 'General Spending': 1890.35 },
+      '2026-09': { 'Rent & Accommodation': 6500, 'Groceries & Essentials': 2960.15, 'Transport & Travel': 1610, 'Health & Insurance': 1150,
+                   'Entertainment': 410, 'Bank Fees': 198.50, 'General Spending': 2275.90 },
+      '2026-10': { 'Rent & Accommodation': 6500, 'Groceries & Essentials': 3305.80, 'Transport & Travel': 1395, 'Health & Insurance': 1150,
+                   'Entertainment': 880, 'Bank Fees': 221, 'General Spending': 1640.25 },
+    },
+  };
+  const cents = x => Math.round(x * 100) / 100;
+
+  function exampleSummary() {
+    const months = Object.keys(EXAMPLE.cats).sort(), periods = {};
+    const all = { income: 0, spend: 0, returned: 0, other_credits: 0, by_cat: {}, set_aside: { 'Emergency Fund': 0 } };
+    months.forEach(m => {
+      const by_cat = EXAMPLE.cats[m], spend = cents(Object.values(by_cat).reduce((a, b) => a + b, 0));
+      const income = EXAMPLE.income[m], net = cents(income - spend), other = EXAMPLE.other[m] || 0;
+      periods[m] = { income, spend, net, rate: net / income * 100, returned: 0, other_credits: other, by_cat,
+                     set_aside: { 'Emergency Fund': EXAMPLE.aside } };
+      all.income += income; all.spend = cents(all.spend + spend); all.other_credits += other;
+      all.set_aside['Emergency Fund'] += EXAMPLE.aside;
+      Object.entries(by_cat).forEach(([c, v]) => { all.by_cat[c] = cents((all.by_cat[c] || 0) + v); });
+    });
+    all.net = cents(all.income - all.spend); all.rate = all.net / all.income * 100;
+    periods.all = all;
+    return { months, periods, income_question: null };
+  }
+
+  function openExample() {
+    state.example = true;
+    state.rf = { data: exampleSummary(), month: 'all' };
+    drawReflect();
+    show('reflect');
+  }
+
   async function openReflect(opts) {
+    state.example = false;
     const r = await api('GET', '/summary');
     if (r.error) return r.error.code === 'lock_required' ? show('lock', { alert: r.error.message }) : fail(r.error.message);
     if (!r.data.months.length) return home({ note: 'Your months appear once a statement is saved. Start with Check a statement.' });
@@ -421,11 +509,13 @@
 
     'not-now'() { return home({}); },
 
-    'open-statement'() {
+    'open-example'() { return openExample(); },
+
+    'open-statement'(opts) {
       if (state.session && state.session.stage !== 'aal2') {
         return show('lock', { note: 'Add the second lock first: it protects your bank statements.' });
       }
-      return openStatement();
+      return openStatement(opts);
     },
 
     'back-home'() { state.st = null; return refresh(); },
@@ -470,6 +560,7 @@
       let note = d.replaced ? `Replaced. Your saved copy of this statement now holds this read: ${n}.`
                : d.already_saved ? 'This statement was already in your ledger. Nothing was added twice.'
                : `Saved ${n} to your ledger.`;
+      if (state.session && !state.session.lock_required_now && d.inserted) note += ' That was the last of the 3 first steps.';
       if (d.already_in_ledger) note += ` ${d.already_in_ledger} ${d.already_in_ledger === 1 ? 'was' : 'were'} already there and ${d.already_in_ledger === 1 ? 'was' : 'were'} not added twice.`;
       state.st = null;
       return refresh({ note });
@@ -496,6 +587,7 @@
     async 'sign-out'() {
       await api('DELETE', '/sessions/current');
       state.session = null;
+      clearLast();
       show('welcome', { note: 'Signed out.' });
     },
   };
@@ -640,5 +732,5 @@
 
   $$('[data-needs-passkey]').forEach(el => { el.hidden = !state.canPasskey; });
   $$('[data-no-passkey]').forEach(el => { el.hidden = state.canPasskey; });
-  refresh();
+  refresh({ resume: true });
 })();

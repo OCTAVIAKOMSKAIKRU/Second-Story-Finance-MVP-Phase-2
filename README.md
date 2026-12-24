@@ -107,11 +107,21 @@ registering, signing in, the second lock and checking a statement:
 - checking an ABSA PDF statement: every line against the running balance, flagged lines first with a suggested
   decision, then saving with your decisions. A statement already saved stores nothing twice.
 
-Months, receipts and relabelling are still in the full app. The API keeps nothing until you save, so saving sends
-the PDF a second time; the screen shows how much data each step uses. It is plain HTML, CSS and JavaScript with
-system fonts, and its first visit downloads about 16 KB (measured: 15.9 KB compressed, logo included). It talks only to the API on
+Receipts are still in the full app. The API keeps nothing until you save, so saving sends the PDF a second time; the
+screen shows how much data each step uses. It is plain HTML, CSS and JavaScript with system fonts, and its first visit
+downloads about 26 KB (measured on a phone profile: 22.2 KB of compressed files with the logo and colours, 26.0 KB
+with HTTP headers; onboarding v2 added 2.1 KB of that). It talks only to the API on
 the same address and keeps no token: the session is the API's HttpOnly cookie. Its Content-Security-Policy allows
 only its own files.
+
+First visit (onboarding v2): "See an example first" shows a month view built from made-up numbers, labelled as such,
+with no account and no API call. A new account sees an honest counter, "Step 1 of 3 · Account", then "Second lock",
+then "First statement", which disappears once a statement is saved. Each field that asks for something says why, in
+words checked against the code (for example: the PDF itself is never stored, only the lines you save). A refresh returns
+to the same screen: only the screen's name is kept, after # in the address, never a file, code or number. A PDF that
+cannot be read says why and what to do: password-protected, a scan or photo, damaged, not a PDF, or not an ABSA
+statement. Checked against WCAG 2.2 AA in both apps: text contrast (a deeper clay, `--clay-deep`, carries small text
+and white button labels), 3:1 input borders, labels on every field, 24 px tap targets, and pasting allowed.
 
 ## API
 

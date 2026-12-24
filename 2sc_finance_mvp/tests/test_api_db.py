@@ -182,7 +182,8 @@ def test_sign_in_needs_a_fresh_code_once_set_up():
     code = totp.code_at(SECRETS["aal2_t"], Clock.next())
     r = _sign_in("aal2_t", code)
     assert r.status == 201 and r.json()["stage"] == "aal2"
-    assert _sign_in("aal2_t", code).json()["error"]["code"] == "bad_code"   # a code works once
+    again = _sign_in("aal2_t", code).json()["error"]
+    assert again["code"] == "bad_code" and "just used" in again["message"]   # a code works once, and it says so
     assert call(api, "GET", "/second-factor", headers=h).json() == {"enabled": True, "authenticator": True, "passkeys": 0, "recovery_left": 8}
 
 
@@ -386,3 +387,22 @@ def test_an_unreachable_database_is_a_503_not_a_wrong_password(monkeypatch):
     assert r.status == 503
     r = call(api, "GET", "/transactions", headers={"authorization": "Bearer some-token"})
     assert r.status == 503
+
+
+@pytest.mark.parametrize("sample,words", [("locked_pdf", "password-protected"), ("blank_pdf", "scan or a photo"),
+                                          ("text_pdf", "No ABSA statement lines"), (None, "could not be opened")])
+def test_unreadable_statements_say_why_and_what_next(monkeypatch, sample, words):
+    """The real reader, not the synthetic one: a locked, scanned, damaged or foreign PDF is a 422 with a next step,
+    never a 500."""
+    import pdf_samples
+    from logic import parsers
+    monkeypatch.setattr(api_app, "parse_absa_robust", parsers.parse_absa_robust)
+    h = SECRETS.get("_why_headers") or SECRETS.setdefault("_why_headers", _user("why_unreadable"))   # one account: the
+    # hourly registration ceiling is shared by this whole file
+    data = getattr(pdf_samples, sample)() if sample else b"%PDF-1.4 damaged synthetic bytes"
+    for path in ("/statements/check", "/statements"):
+        r = call(api, "POST", path, **multipart({"file": ("s.pdf", data)}, headers=h))
+        assert r.status == 422 and r.json()["error"]["code"] == "unreadable", (path, r.status)
+        assert words in r.json()["error"]["message"]
+    r = call(api, "POST", "/statements/check", **multipart({"file": ("s.txt", b"plain text")}, headers=h))
+    assert r.status == 415 and "not a PDF" in r.json()["error"]["message"]

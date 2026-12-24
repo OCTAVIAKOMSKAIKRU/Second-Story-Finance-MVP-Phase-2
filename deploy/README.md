@@ -320,6 +320,8 @@ last 90 days it counts how many reached each step (account, lock started, lock o
 confirmed, a second statement on a later day, a receipt matched), then how many are stuck right now (lock setup
 never confirmed, lock on but no statement, statements but no income). It reads what the database already holds, so
 it covers every account whatever its analytics consent. Below about 20 accounts a row is an anecdote, not a rate.
+To see whether onboarding v2 helps: run it once before deploying the change and save the counts, then again after
+enough new accounts have signed up (at least 20 in the window), and compare the share reaching each step.
 
 ## Rollback and undo
 
