@@ -111,7 +111,7 @@
   <!-- Recovery codes, shown once -->
   <section data-view="codes" hidden>
     <h1>Save your recovery codes</h1>
-    <p class="lead">If you lose this phone, each code lets you in once. They are shown only now. Keep them somewhere safe, away from this phone: on paper, or in a password manager.</p>
+    <p class="lead">If you lose this device, each code lets you in once. They are shown only now. Keep them somewhere safe, away from this device: on paper, or in a password manager.</p>
     <pre id="codes-list" class="codes"></pre>
     <button type="button" class="btn" data-action="copy-codes">Copy the codes</button>
     <button type="button" class="btn primary" data-action="codes-saved">I have saved them</button>
@@ -127,13 +127,19 @@
     </div>
     <div id="home-passkey" class="card" hidden>
       <h2>Sign in with your fingerprint</h2>
-      <p>Faster than typing a code, and it works offline on the phone.</p>
+      <p>Faster than typing a code: the same way you unlock this device.</p>
       <button type="button" class="btn primary" data-action="add-passkey">Add fingerprint sign-in</button>
     </div>
     <div class="card">
       <h2>Statements</h2>
       <p>Checking statements line by line arrives in this app in the next step. Until then, use the full app.</p>
       <a class="btn" href="/">Open the full app</a>
+    </div>
+    <div id="home-codes" class="card" hidden>
+      <h2>Recovery codes</h2>
+      <p id="home-codes-left"></p>
+      <p>Lost them, or did someone else see them? Get new ones: every old code stops working at once.</p>
+      <button type="button" class="btn" data-action="replace-codes">Replace my recovery codes</button>
     </div>
     <button type="button" class="link" data-action="sign-out">Sign out</button>
   </section>

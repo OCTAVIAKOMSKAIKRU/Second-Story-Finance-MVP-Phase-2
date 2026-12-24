@@ -69,6 +69,9 @@ SPEC = {
             "Confirm the lock with a first code: signs in with a new AAL2 token and returns 8 recovery "
             "codes, shown once", {"201": _OK("Signed in")}, op_id="confirmSecondFactor",
             body=_JSON({"code": _TEXT}, ["code"]))},
+        "/second-factor/recovery-codes": {"post": _op(
+            "Replace the recovery codes (signed in with the lock): every unused code stops working and 8 new ones "
+            "are returned, shown once", {"201": _OK("New codes")}, op_id="replaceRecoveryCodes")},
         "/sessions/passkey/options": {"post": _op(
             "Start a passkey sign-in, with no username: returns publicKey options for navigator.credentials.get(), "
             "valid five minutes, once", {"200": _OK()}, auth=False, op_id="passkeySignInOptions")},

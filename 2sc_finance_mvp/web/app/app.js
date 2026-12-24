@@ -120,6 +120,8 @@
     $('#home-name').textContent = s.username;
     $('#home-lock').hidden = s.stage !== 'basic';
     $('#home-passkey').hidden = !(s.stage === 'aal2' && state.canPasskey && s.lock && s.lock.passkeys === 0);
+    $('#home-codes').hidden = !(s.stage === 'aal2' && s.lock && s.lock.enabled);
+    if (s.lock) $('#home-codes-left').textContent = s.lock.recovery_left === 1 ? '1 unused code left.' : s.lock.recovery_left + ' unused codes left.';
     show('home', opts);
   }
 
@@ -182,16 +184,23 @@
 
     'not-now'() { return home({}); },
 
+    async 'replace-codes'() {
+      if (!window.confirm('Replace your recovery codes? Every old code stops working now, and you will need to save the new ones.')) return;
+      const r = await api('POST', '/second-factor/recovery-codes');
+      if (r.error) return fail(r.error.message);
+      return showCodes(r.data.recovery_codes, 'New recovery codes. The old ones no longer work.');
+    },
+
     async 'copy-codes'() {
       try {
         await navigator.clipboard.writeText($('#codes-list').textContent);
-        message('note', 'Copied. Paste them somewhere safe, away from this phone.');
+        message('note', 'Copied. Paste them somewhere safe, away from this device.');
       } catch (e) {
         message('note', 'Could not copy here. Select the codes and copy them, or write them down.');
       }
     },
 
-    'codes-saved'() { return refresh({ note: 'The second lock is on.' }); },
+    'codes-saved'() { return refresh({ note: 'Codes saved.' }); },
 
     async 'sign-out'() {
       await api('DELETE', '/sessions/current');
