@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import time
 import pandas as pd
 import streamlit as st
@@ -11,7 +12,7 @@ from database.db_manager import (init_db, login_user, register_user, get_user_tr
                                  get_document_by_hash, delete_document_bundle, rename_document, update_mysql_records,
                                  get_user_rules, list_user_rules, preview_rule, remember_rule, delete_user_rule,
                                  get_consent, record_consent)
-from database.ingest import save_statement
+from database.ingest import save_statement, describe_failure
 from database.receipts import match_receipt
 from security import is_locked, record_failure, reset_attempts
 from database import second_factor as mfa
@@ -375,7 +376,8 @@ with t_check:
                     pend["replaces"] = None
                 try:
                     out = save_statement(uid, pend["name"], f"Statement: {span}", pend["hash"], clean)
-                except Exception:
+                except Exception as e:
+                    logging.getLogger("ss.finance").error("statement save failed: %s", describe_failure(e))
                     fail("The statement could not be saved. " + ("The old copy was already removed: press Save again to store the fresh read."
                          if replaced else "Nothing was stored, so you can try again."))
                 else:

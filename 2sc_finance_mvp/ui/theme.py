@@ -21,8 +21,8 @@ em.ss{font:italic 300 1.06em var(--ser);color:var(--clay);letter-spacing:0}
 :focus-visible{outline:2px solid var(--clay)!important;outline-offset:3px}
 /* sidebar */
 [data-testid="stSidebar"]{background:var(--dark)}[data-testid="stSidebar"] *{color:var(--cream)}
-[data-testid="stSidebar"] .stButton>button[kind]{background:transparent!important;border:1px solid rgba(247,248,242,.6)!important;color:var(--cream)!important}
-[data-testid="stSidebar"] .stButton>button[kind]:hover{border-color:var(--clay)!important;background:rgba(204,88,51,.18)!important}
+[data-testid="stSidebar"] .stButton button[kind]{background:transparent!important;border:1px solid rgba(247,248,242,.6)!important;color:var(--cream)!important}
+[data-testid="stSidebar"] .stButton button[kind]:hover{border-color:var(--clay)!important;background:rgba(204,88,51,.18)!important}
 /* tabs as the demo's sticky step pills (Streamlit 1.68 renders react-aria tabs) */
 .stTabs [role="tablist"]{gap:8px;position:sticky;top:0;z-index:50;background:rgba(247,248,242,.94);backdrop-filter:blur(12px);padding:10px 0;flex-wrap:wrap}
 .stTabs [role="tablist"]::after,.stTabs [data-testid="stTab"]::after,.stTabs [data-testid="stTab"]::before{display:none!important}

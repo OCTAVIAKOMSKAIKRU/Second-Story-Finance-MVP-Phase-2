@@ -48,7 +48,7 @@ def boot():
          begin_setup=lambda uid: ("JBSWY3DPEHPK3PXP", "Started."),
          confirm_setup=lambda uid, c: (True, "on", ["AAAA-BBBB-CCCC-DDDD-EEEE"]) if c == "123456" else (False, "That code is not right.", []),
          verify=lambda uid, c: (c == "123456", None))
-    stub("database.ingest", save_statement=lambda *a: dict(doc_id=1, inserted=0, already_in_ledger=0)); stub("database.receipts", match_receipt=lambda *a: (True, "ok"))
+    stub("database.ingest", save_statement=lambda *a: dict(doc_id=1, inserted=0, already_in_ledger=0), describe_failure=lambda e: type(e).__name__); stub("database.receipts", match_receipt=lambda *a: (True, "ok"))
 
 def signed_in(at, age_s=0, idle_s=0, locked=True):
     now = time.time()

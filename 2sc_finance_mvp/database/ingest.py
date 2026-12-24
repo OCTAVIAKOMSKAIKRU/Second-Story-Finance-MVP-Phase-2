@@ -1,7 +1,18 @@
 import hashlib
+import re
 import pandas as pd
 from sqlalchemy import text, bindparam
 from database.engine import get_engine
+
+def describe_failure(e):
+    """A save failure, safe to log: the error type, the database's error code and its message with every quoted
+    value masked. Never str(e): SQLAlchemy's text carries the SQL parameters, i.e. the user's statement lines."""
+    orig = getattr(e, "orig", None)
+    if orig is None:
+        return type(e).__name__
+    msg = re.sub(r"(?<!column )(?<!key )'[^']*'", "'?'", str(getattr(orig, "msg", "") or ""))[:200]
+    return f"{type(orig).__name__} errno={getattr(orig, 'errno', None)} sqlstate={getattr(orig, 'sqlstate', None)}: {msg}"
+
 
 def tx_hash(date, description, amount, balance):
     # The date is normalised to a Timestamp so rows read back from the database (datetime.date)

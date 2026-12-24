@@ -30,8 +30,8 @@ export default function (component) {
     if (first) rise(box.children, 70);
     const bar = root.querySelector('.prog i'), pct = ok / Math.max(1, rows.length - 1) * 100;
     first ? grow(bar, 'width', '0%', pct + '%', .2) : (bar.style.width = pct + '%');
-    const btn = root.querySelector('[data-save]');
-    if (btn) btn.textContent = `Save ${rows.filter(r => !leftOut(r) && r.check !== 'opening').length} lines to ledger`;
+    const n = rows.filter(r => !leftOut(r) && r.check !== 'opening').length;
+    root.querySelectorAll('[data-save]').forEach(b => { if (!b.disabled) b.textContent = `Save ${n} lines to ledger`; });
     const hint = root.querySelector('.hint');
     const info = data.report.info_skipped || 0;
     const skipped = info ? ` ${info} notice line${info === 1 ? '' : 's'} with no money (for example SMS counts) ${info === 1 ? 'was' : 'were'} skipped; the balance confirms nothing moved.` : '';
@@ -71,7 +71,7 @@ export default function (component) {
   function render() {
     const focus = parentElement.activeElement && parentElement.activeElement.dataset ? parentElement.activeElement.dataset.f : null;
     root.innerHTML = `
-      ${review ? '<div class="grid5"></div><div class="prog" aria-hidden="true"><i></i></div><p class="hint"></p>' : '<div class="mpills" role="group" aria-label="Choose a month"></div>'}
+      ${review ? '<div class="grid5"></div><div class="prog" aria-hidden="true"><i></i></div><p class="hint"></p><div class="bts top"><button type="button" class="btn" data-save data-f="save-top">Save to ledger</button></div>' : '<div class="mpills" role="group" aria-label="Choose a month"></div>'}
       <div class="flt" role="group" aria-label="Filter lines"></div>
       <div class="tw"><table class="led"><caption class="sr">Statement lines${review ? ' with their checks' : ''}</caption>
         <thead><tr><th>Date</th><th>Description</th><th class="num">Amount</th><th>Category</th>${review ? '<th>Check</th>' : ''}</tr></thead><tbody></tbody></table></div>
@@ -85,7 +85,10 @@ export default function (component) {
   root.onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.hasAttribute('data-more')) { ui.show += 200; table(false); return; }
-    if (b.hasAttribute('data-save')) { b.disabled = true; b.textContent = 'Saving…'; setTriggerValue('save', ui.review); return; }
+    if (b.hasAttribute('data-save')) {
+      root.querySelectorAll('[data-save]').forEach(x => { x.disabled = true; x.textContent = 'Saving…'; });
+      setTriggerValue('save', ui.review); return;
+    }
     const f = b.dataset.f || '';
     if (f.startsWith('filter:')) { ui.filter = f.slice(7); ui.show = 120; filters(); table(false); return; }
     if (f.startsWith('month:')) { ui.month = f.slice(6); ui.show = 120; filters(); table(false); return; }
