@@ -9,6 +9,9 @@
   const PAGE = 50;
   const LEAVE_OUT = 'Leave out';
   const MAX_PDF = 10 * 1024 * 1024;
+  const MAX_PHOTO = 10 * 1024 * 1024;   // the API's limit for a receipt
+  const SHRINK_TO = 1600;               // pixels on the long side: still legible, a fraction of a phone photo's size
+  const TOL = 0.01;                     // the same tolerance as logic/validation.candidate_matches
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -49,7 +52,7 @@
   const remember = v => history.replaceState(null, '', '#' + v);
   const lastView = () => location.hash.slice(1);
   const clearLast = () => history.replaceState(null, '', location.pathname);
-  const RESUMABLE = new Set(['register', 'example', 'totp', 'codes', 'statement', 'reflect', 'ledger', 'settings']);
+  const RESUMABLE = new Set(['register', 'example', 'totp', 'codes', 'statement', 'receipt', 'reflect', 'ledger', 'settings']);
 
   function show(view, { alert, note } = {}) {
     if (view !== 'reflect') state.example = false;
@@ -171,6 +174,7 @@
     totp: () => state.session.stage === 'basic' ? actions['start-totp']() : home({}),
     statement: () => actions['open-statement']({ note: 'Choose the file again: a refresh clears it from this page. Nothing was saved.' }),
     reflect: () => openReflect(), ledger: () => openLedger(), settings: () => openSettings(),
+    receipt: () => actions['open-receipt']({ note: 'Choose the photo again: a refresh clears it from this page. Nothing was matched.' }),
     codes: () => home({ note: 'Your recovery codes are shown only once. If you did not save them, get new ones in Settings.' }),
   };
 
@@ -200,8 +204,70 @@
     $('#home-passkey').hidden = !(s.stage === 'aal2' && state.canPasskey && s.lock && s.lock.passkeys === 0);
     $('#home-codes').hidden = !(s.stage === 'aal2' && s.lock && s.lock.enabled);
     $('#home-money').hidden = s.stage !== 'aal2';
+    $('#home-receipt').hidden = s.stage !== 'aal2';
     if (s.lock) $('#home-codes-left').textContent = s.lock.recovery_left === 1 ? '1 unused code left.' : s.lock.recovery_left + ' unused codes left.';
     show('home', opts);
+  }
+
+  // ---------- a receipt: photo, amount, the payment ----------
+  // The server keeps only a fingerprint of the photo (to refuse the same photo twice) and a label with the amount,
+  // never the image. So the phone sends a smaller copy: it costs a fraction of the data, and the copy carries no
+  // location or camera details.
+
+  async function openReceipt(opts) {
+    const r = await api('GET', '/transactions');
+    if (r.error) return r.error.code === 'lock_required' ? show('lock', { alert: r.error.message }) : fail(r.error.message);
+    const open = r.data.transactions.filter(t => t.amount < 0 && !t.receipt_matched);
+    if (!open.length) {
+      return home({ note: r.data.transactions.length ? 'Every payment in your ledger already has a receipt.'
+                                                    : 'Save a statement first: a receipt is matched to a payment in your ledger.' });
+    }
+    state.rc = { open, photo: null };
+    $('#rc-form').reset();
+    $('#rc-size').textContent = 'A JPEG or PNG. Only a fingerprint of it and the amount are kept, never the photo.';
+    drawCandidates();
+    show('receipt', opts);
+  }
+
+  function amountOf(text) {                       // "1 249,99", "R1,249.99" and "249.99" all read as numbers
+    let t = String(text || '').replace(/[R\s\u00a0]/gi, '');
+    if (/,\d{1,2}$/.test(t)) t = t.replace(/\./g, '').replace(',', '.'); else t = t.replace(/,/g, '');
+    const n = Number(t);
+    return Number.isFinite(n) && n > 0 && n < 1e9 ? Math.round(n * 100) / 100 : 0;
+  }
+
+  function drawCandidates() {
+    const amount = amountOf($('#rc-amount').value);
+    const c = amount ? state.rc.open.filter(t => Math.abs(Math.abs(t.amount) - amount) <= TOL) : [];
+    const box = $('#rc-cands'); box.textContent = '';
+    c.forEach((t, i) => {
+      const li = el('li'), lab = el('label'), inp = el('input');
+      inp.type = 'radio'; inp.name = 'tx'; inp.value = t.id; inp.checked = c.length === 1 || i === 0;
+      lab.append(inp, el('span', '', `${dateLabel(t.date)} · ${t.description.slice(0, 40)} · ${rand(t.amount)}`));
+      li.append(lab); box.append(li);
+    });
+    $('#rc-pick').hidden = !c.length;
+    $('#rc-go').hidden = !c.length;
+    const none = $('#rc-none');
+    none.hidden = !!c.length || !$('#rc-amount').value.trim();
+    none.textContent = amount ? `No unmatched payment of exactly ${rand(amount)} in your ledger. Check the amount, or save the statement that covers this date first.`
+                              : 'Type the amount as it is on the slip, for example 249.99.';
+  }
+
+  // A smaller JPEG of the photo, drawn on the phone. Falls back to the original when the browser cannot draw it.
+  async function shrink(file) {
+    if (!window.createImageBitmap || !document.createElement('canvas').toBlob) return file;
+    try {
+      const img = await createImageBitmap(file);
+      const k = Math.min(1, SHRINK_TO / Math.max(img.width, img.height));
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      if (img.close) img.close();
+      const blob = await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.8));
+      if (!blob || blob.size >= file.size) return file;
+      return new File([blob], (file.name || 'receipt').replace(/\.[^.]*$/, '') + '.jpg', { type: 'image/jpeg' });
+    } catch (e) { return file; }
   }
 
   // ---------- a statement: choose, check, decide, save ----------
@@ -524,6 +590,10 @@
 
     'open-reflect'() { return openReflect(); },
     'open-ledger'() { return openLedger(); },
+    'open-receipt'(opts) {
+      if (state.session && state.session.stage !== 'aal2') return show('lock', { note: 'Add the second lock first: it protects your ledger.' });
+      return openReceipt(opts);
+    },
     'open-settings'() { return openSettings(); },
     'more-ledger'() { state.lg.shown += PAGE; drawLedger(); },
     'income-yes'() { return answerIncome('Monthly Income', n => `Income counted: ${n} line${n === 1 ? '' : 's'} now Monthly Income. Future statements follow.`); },
@@ -663,6 +733,27 @@
       message('note', `Read ${r.data.report.rows_read} lines. ${open ? open + ' need your decision.' : 'Every line agrees with the balance.'}`);
     },
 
+    async receipt(f) {
+      const file = f.file.files[0], amount = amountOf(f.amount.value), pick = f.querySelector('input[name=tx]:checked');
+      if (!file) return fail('Choose or take a photo of the receipt first.');
+      if (!amount) return fail('Type the amount on the receipt, for example 249.99.');
+      if (!pick) return fail('Choose the payment this receipt is for.');
+      const t = state.rc.open.find(x => String(x.id) === pick.value);
+      message('note', 'Preparing the photo…');
+      const small = await shrink(file);           // a photo the phone can draw (HEIC included) becomes a JPEG here
+      if (!/^image\/(jpeg|png)$/.test(small.type)) { message('note', ''); return fail('The receipt must be a JPEG or PNG photo.'); }
+      if (small.size > MAX_PHOTO) { message('note', ''); return fail(`This photo is ${kb(small.size)}. The limit is 10 MB: take it again at a lower size.`); }
+      message('note', `Sending ${kb(small.size)}…`);
+      const r = await upload('/receipts', small, { transaction_id: String(t.id), amount: amount.toFixed(2) });
+      message('note', '');
+      if (r.error) {
+        if (r.error.code === 'lock_required') return show('lock', { alert: r.error.message });
+        return fail(r.error.message + (r.status === 0 ? '' : ' Nothing was matched.'));
+      }
+      state.rc = null;
+      return refresh({ note: `Receipt matched: ${dateLabel(t.date)} · ${t.description.slice(0, 40)} · ${rand(t.amount)}.` });
+    },
+
     async totp(f) {
       const entered = f.code.value.replace(/\s/g, '');
       if (!entered) return fail('Enter the 6-digit code your authenticator app shows.');
@@ -682,6 +773,11 @@
 
   document.addEventListener('change', e => {
     if (e.target.matches('select[data-tx]')) { relabel(e.target); return; }
+    if (e.target.id === 'rc-file' && e.target.files[0]) {
+      const n = e.target.files[0].size;
+      $('#rc-size').textContent = `${kb(n)} as taken. A smaller copy is sent, usually a few hundred KB; only its fingerprint is kept.`;
+      return;
+    }
     if (e.target.id === 'st-file' && e.target.files[0]) {
       const n = e.target.files[0].size;
       $('#st-size').textContent = n > MAX_PDF ? `${kb(n)}: over the 10 MB limit.` : `${kb(n)}. Checking it uses about that much data.`;
@@ -722,6 +818,8 @@
     const act = e.target.closest('[data-action]');
     if (act && actions[act.dataset.action]) { e.preventDefault(); busy(act, () => actions[act.dataset.action]()); }
   });
+
+  document.addEventListener('input', e => { if (e.target.id === 'rc-amount' && state.rc) drawCandidates(); });
 
   document.addEventListener('submit', e => {
     const f = e.target.closest('[data-form]');

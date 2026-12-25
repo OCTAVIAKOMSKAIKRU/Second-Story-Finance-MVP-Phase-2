@@ -80,7 +80,7 @@ alembic upgrade head
 streamlit run serve.py
 ```
 
-Open `http://localhost:8501`: the address opens the phone app (`/app/`). The full app, with receipts and the desktop
+Open `http://localhost:8501`: the address opens the phone app (`/app/`). The full app, with the Vault and the desktop
 view, is at `http://localhost:8501/full/`, and the API at `/api/v1/`. All three are one site, so one sign-in cookie
 and one passkey domain cover them.
 
@@ -111,12 +111,17 @@ The phone web app is at `/app` (`webapp.py`, files in `web/app/`). It covers:
   decision, then saving with your decisions. A statement already saved stores nothing twice;
 - your months (income, real spending, net saved, savings rate, where it went), and the question that confirms income;
 - your ledger, line by line, with each category changed in place;
-- settings: fingerprint sign-in devices, new recovery codes, and the usage-counts choice.
+- settings: fingerprint sign-in devices, new recovery codes, and the usage-counts choice;
+- matching a receipt: a photo (the phone's camera, or one already taken), the amount typed from the slip, then the
+  one unmatched payment of exactly that amount. Only a fingerprint of the photo (to refuse the same photo twice) and
+  the amount are kept, never the image, so the phone sends a smaller copy it makes itself: a 7.7 MB phone-sized test
+  photo went as 504 KB, and the copy carries no location or camera details. The amount is typed rather than read
+  from the photo, which the full app does with Tesseract, so the photo is sent once, not twice.
 
-Receipts are still in the full app. The API keeps nothing until you save, so saving sends the PDF a second time; the
+The API keeps nothing until you save, so saving sends the PDF a second time; the
 screen shows how much data each step uses. It is plain HTML, CSS and JavaScript with system fonts, and its first visit
-downloads about 26 KB (measured on a phone profile: 22.2 KB of compressed files with the logo and colours, 26.0 KB
-with HTTP headers; onboarding v2 added 2.1 KB of that). It talks only to the API on
+downloads about 28 KB (measured on a phone profile: 28.2 KB with HTTP headers; onboarding v2 added 2.1 KB of that
+and receipts another 2.0 KB). It talks only to the API on
 the same address and keeps no token: the session is the API's HttpOnly cookie. Its Content-Security-Policy allows
 only its own files.
 
@@ -135,7 +140,7 @@ the tap to the next screen being ready. Synthetic account and statement.
 
 | Step | Down | Up | Time, 3G (1.6 Mbps, 150 ms) | Time, slow 3G (400 kbps, 400 ms) |
 |---|---|---|---|---|
-| First visit, empty cache, to the welcome screen | 26.2 KB | 3.5 KB | 0.7 s | 1.8 s |
+| First visit, empty cache, to the welcome screen (with receipts) | 28.2 KB | 3.5 KB | 0.7 s | 1.8 s |
 | Repeat visit (each file revalidated: a 304 with no body) | 3.2 KB | 3.5 KB | 0.5 s | 1.4 s |
 | Create an account | 0.8 KB | 1.9 KB | 1.0 s | 1.6 s |
 | Open the authenticator setup (QR code) | 1.4 KB | 0.6 KB | 0.3 s | 0.6 s |

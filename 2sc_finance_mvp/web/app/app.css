@@ -78,6 +78,9 @@ h2.sub{margin:1.5rem 0 .5rem}
 .saving{font-size:.8rem;color:var(--muted)}
 .plain{list-style:none;padding:0;margin:.25rem 0 0}.plain li{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.5rem 0;border-bottom:1px solid var(--line)}
 .plain .link{margin:0;min-height:2.75rem}
+fieldset{border:0;padding:0;margin:1rem 0 0}legend{font-weight:600;padding:0}
+.picks label{display:flex;gap:.6rem;align-items:center;min-height:2.75rem;width:100%;font-weight:400}
+.picks input{width:1.4rem;height:1.4rem;min-height:0;margin:0;flex:none;accent-color:var(--dark)}
 .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.5rem}.two .btn{margin-top:.5rem}
 .card.calm{background:var(--hit);border-color:var(--line)}
 .card.calm h2{margin-bottom:.5rem}.card.calm p{color:var(--ink)}

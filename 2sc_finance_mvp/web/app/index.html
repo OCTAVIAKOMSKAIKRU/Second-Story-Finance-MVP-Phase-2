@@ -175,7 +175,11 @@
       <h2>Statements</h2>
       <p>Check an ABSA PDF statement line by line against its running balance, then save it to your ledger.</p>
       <button type="button" class="btn primary" data-action="open-statement">Check a statement</button>
-      <p class="hint">Receipts are in the full app for now. <a href="/full/">Open the full app</a></p>
+    </div>
+    <div id="home-receipt" class="card" hidden>
+      <h2>Receipts</h2>
+      <p>Match a paid receipt to the exact payment in your ledger.</p>
+      <button type="button" class="btn" data-action="open-receipt">Match a receipt</button>
     </div>
     <div id="home-money" class="card" hidden>
       <h2>Your money</h2>
@@ -207,6 +211,26 @@
       <p class="hint">Yours looks like this once you save one ABSA statement. Every line is checked against its running balance first.</p>
       <button type="button" class="btn primary" data-go="register">Create an account</button>
     </div>
+    <button type="button" class="link" data-action="back-home">Back</button>
+  </section>
+
+  <!-- A receipt: photo, amount, the one payment it belongs to -->
+  <section data-view="receipt" hidden>
+    <h1>A receipt, matched to <em>its payment.</em></h1>
+    <form data-form="receipt" id="rc-form" novalidate>
+      <label for="rc-file">Photo of the receipt</label>
+      <input id="rc-file" name="file" type="file" accept="image/jpeg,image/png" capture="environment" aria-describedby="rc-size">
+      <p class="hint" id="rc-size"></p>
+      <label for="rc-amount">Amount on the receipt (R)</label>
+      <input id="rc-amount" name="amount" inputmode="decimal" autocomplete="off" placeholder="249.99" aria-describedby="rc-amount-why">
+      <p class="hint why" id="rc-amount-why">The total at the bottom of the slip. It finds the payment of exactly that amount in your ledger.</p>
+      <fieldset id="rc-pick" hidden>
+        <legend>Which payment is this?</legend>
+        <ul class="plain picks" id="rc-cands"></ul>
+      </fieldset>
+      <p class="hint" id="rc-none" hidden></p>
+      <button type="submit" class="btn primary" id="rc-go" hidden>Match the receipt</button>
+    </form>
     <button type="button" class="link" data-action="back-home">Back</button>
   </section>
 
