@@ -3,6 +3,9 @@
 **Status: not run.** Nothing below exists in GCP. Every step changes GCP or the database, so each needs the owner's
 go-ahead, and the IAM details (project, accounts, roles) are confirmed with the owner at step 0, not assumed here.
 
+Before staging: test on real phones with the local, test-only stack in [`phone-test/`](phone-test/README.md)
+(throwaway database, made-up data, an Android over USB and an iPhone over a temporary tunnel).
+
 ```
 GitHub (this repo) ──Cloud Build──> Artifact Registry image ──deploy──> Cloud Run service (africa-south1)
                                                                           │  reads DB_PASS from Secret Manager

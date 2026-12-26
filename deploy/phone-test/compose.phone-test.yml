@@ -1,0 +1,38 @@
+# Second Story Finance: real-phone test stack. TEST ONLY: a throwaway database holding made-up data, nothing real.
+# The app listens on this computer only (127.0.0.1); a phone reaches it by USB forwarding or a tunnel you start and stop.
+# Needs two throwaway values in the shell first: TEST_DB_PASS and TEST_TOTP_KEY (see README.md in this folder).
+# Run from the repository root:  docker compose -f deploy/phone-test/compose.phone-test.yml up -d
+name: ss-phone-test
+services:
+  db:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: ss_phone_test
+      MARIADB_USER: ss_test
+      MARIADB_PASSWORD: ${TEST_DB_PASS:?set TEST_DB_PASS first}
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+    volumes: [ "testdb:/var/lib/mysql" ]
+    healthcheck:
+      test: [ "CMD", "healthcheck.sh", "--connect", "--innodb_initialized" ]
+      interval: 5s
+      retries: 30
+  migrate:
+    image: ${SS_IMAGE:-ss-finance:phone}
+    command: [ "alembic", "upgrade", "head" ]
+    environment: &appenv
+      DB_HOST: db
+      DB_PORT: "3306"
+      DB_USER: ss_test
+      DB_NAME: ss_phone_test
+      DB_PASS: ${TEST_DB_PASS}
+      SS_TOTP_KEY: ${TEST_TOTP_KEY:?set TEST_TOTP_KEY first}
+      SS_PASSKEY_RP_ID: ${SS_PASSKEY_RP_ID:-localhost}
+      SS_PASSKEY_ORIGIN: ${SS_PASSKEY_ORIGIN:-http://localhost:8080}
+    depends_on: { db: { condition: service_healthy } }
+  app:
+    image: ${SS_IMAGE:-ss-finance:phone}
+    environment: *appenv
+    ports: [ "127.0.0.1:8080:8080" ]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+volumes:
+  testdb: {}
