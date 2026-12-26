@@ -97,10 +97,9 @@ runs on Cloud Run, so staging and live cannot show it.
 
 ## Data on a phone
 
-Measured on a phone profile with an empty cache: the first visit downloads about 1.2 MB (it was 3.2 MB before
-`serve.py` compressed Streamlit's files), and a repeat visit about 1 KB plus the live connection, because those files
-are cached for a year. The app still needs a connection for every action; offline use with queued changes is the
-planned web app (option B), which will use the API below.
+The full app (`/full/`), measured on a phone profile with an empty cache: the first visit downloads about 1.2 MB (it
+was 3.2 MB before `serve.py` compressed Streamlit's files), and a repeat visit about 1 KB plus the live connection,
+because those files are cached for a year. It needs a connection for every action; the phone web app below does not.
 
 The phone web app is at `/app` (`webapp.py`, files in `web/app/`). It covers:
 
@@ -120,8 +119,9 @@ The phone web app is at `/app` (`webapp.py`, files in `web/app/`). It covers:
 
 The API keeps nothing until you save, so saving sends the PDF a second time; the
 screen shows how much data each step uses. It is plain HTML, CSS and JavaScript with system fonts, and its first visit
-downloads about 28 KB (measured on a phone profile: 28.2 KB with HTTP headers; onboarding v2 added 2.1 KB of that
-and receipts another 2.0 KB). It talks only to the API on
+downloads about 35 KB (measured on a phone profile, HTTP headers included: 31.4 KB for the page and its files, then
+4.1 KB once for the offline worker and its first check of those files; onboarding v2 added 2.1 KB, receipts 2.0 KB
+and the offline outbox 3.2 KB of compressed files, plus the worker). It talks only to the API on
 the same address and keeps no token: the session is the API's HttpOnly cookie. Its Content-Security-Policy allows
 only its own files.
 
@@ -140,8 +140,8 @@ the tap to the next screen being ready. Synthetic account and statement.
 
 | Step | Down | Up | Time, 3G (1.6 Mbps, 150 ms) | Time, slow 3G (400 kbps, 400 ms) |
 |---|---|---|---|---|
-| First visit, empty cache, to the welcome screen (with receipts) | 28.2 KB | 3.5 KB | 0.7 s | 1.8 s |
-| Repeat visit (each file revalidated: a 304 with no body) | 3.2 KB | 3.5 KB | 0.5 s | 1.4 s |
+| First visit, empty cache, to the welcome screen (with receipts and the offline worker) | 35.5 KB | 5.4 KB | 0.7 s | 1.8 s |
+| Repeat visit (each file revalidated: a 304 with no body) | 3.3 KB | 3.7 KB | 0.5 s * | 1.4 s * |
 | Create an account | 0.8 KB | 1.9 KB | 1.0 s | 1.6 s |
 | Open the authenticator setup (QR code) | 1.4 KB | 0.6 KB | 0.3 s | 0.6 s |
 | Turn the lock on with the first code | 0.9 KB | 1.2 KB | 0.9 s | 1.1 s |
@@ -153,8 +153,31 @@ the tap to the next screen being ready. Synthetic account and statement.
 
 A statement is sent twice, once to check and once to save, so its upload cost is twice the file's size: the test file
 is 1.9 KB, a real statement PDF is often tens to a few hundred kilobytes, and the screen shows the size before
-sending. Measuring found one fault, now fixed: the page, the colours and the logo were downloaded in full on every
+sending. * Times before the offline worker: the throttled profile cannot reach the worker's own requests, so with it
+the repeat visit's time was not re-measured; its bytes were, counted from the browser context, which sees them. A
+first visit's time is to the welcome screen; the worker installs after that, in the background. Measuring found one
+fault, now fixed: the page, the colours and the logo were downloaded in full on every
 visit (12.9 KB) because those three were served without revalidation.
+
+No signal (phase 3): the phone web app opens without signal, keeps work on the phone, and sends it when signal
+returns.
+
+- Opening: a service worker (`web/app/sw.js`) keeps the app's own five files, never an API answer, so no money data
+  is cached by it. It asks the network first, so a new version arrives as soon as there is signal.
+- Category changes made with no signal are kept on the phone and sent by themselves when signal returns, or after the
+  next sign-in if the session ended meanwhile. A line no longer in the ledger is dropped.
+- A statement chosen with no signal, or on the screen the app opens with when there is none, is kept on the phone. When
+  there is signal, "Waiting on this phone" on Home offers "Check it now": the usual check and review, never a blind
+  save. Receipts still need signal, because matching needs the ledger.
+- What is kept, and where: IndexedDB in the browser, on the phone. It holds the kept category changes and statement
+  PDFs, each tagged with the account that kept it, and the name of the account last signed in there; never a password,
+  code or session token (a test checks every write). It is not encrypted by this app, so a statement PDF sits on the
+  phone until it is saved, discarded, or found already saved; that was the owner's choice, over losing kept work when
+  the browser closes the tab.
+- Another account signing in on the same phone never sends the first account's items; it can remove them. Signing out
+  with something still waiting asks first, then removes that account's items.
+- Re-sending is safe: the server recognises a statement it already has, and a category change is the same however
+  often it arrives.
 
 Accessibility walkthrough (the same day, scripted in a browser, both apps): text contrast, input borders, labels and
 tap targets checked on every screen of `/app` (welcome, register, example, sign-in, home, lock, authenticator setup,

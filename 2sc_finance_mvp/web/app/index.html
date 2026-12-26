@@ -21,12 +21,26 @@
     <p id="stepper-text"></p>
     <ol class="stepper-bar" aria-hidden="true"><li></li><li></li><li></li></ol>
   </div>
+  <p id="offline" class="offline" role="status" hidden>No signal. Changes wait on this phone and are sent when you have signal.</p>
   <p id="alert" class="alert" role="alert" hidden></p>
   <p id="note" class="note" role="status" hidden></p>
 
   <!-- Loading: shown until the app knows whether you are signed in -->
   <section data-view="loading">
     <p class="muted">Opening…</p>
+  </section>
+
+  <!-- Opened with no signal: queue a statement for the account last signed in on this phone -->
+  <section data-view="offline" hidden>
+    <h1>No signal, <em>nothing lost.</em></h1>
+    <p class="lead">Signed in last as <strong id="off-name"></strong>. Choose a statement now: it waits on this phone and is checked when you have signal.</p>
+    <form data-form="queue" id="off-pick">
+      <label for="off-file">Your ABSA PDF statement</label>
+      <input id="off-file" name="file" type="file" accept="application/pdf,.pdf" required>
+      <button type="submit" class="btn primary">Keep it for later</button>
+    </form>
+    <p class="hint" id="off-waiting"></p>
+    <button type="button" class="btn" data-action="try-again">Try again</button>
   </section>
 
   <!-- Welcome / sign in -->
@@ -165,6 +179,13 @@
       <h2>Your bank statements deserve a second lock.</h2>
       <p>Add it before your first statement. Until then you can look around.</p>
       <button type="button" class="btn primary" data-go="lock">Add the second lock</button>
+    </div>
+    <div id="home-outbox" class="card calm" hidden>
+      <h2>Waiting on this phone</h2>
+      <ul class="plain" id="ob-list"></ul>
+      <p class="hint" id="ob-relabels" hidden></p>
+      <p class="hint" id="ob-other" hidden>Some items were kept by another account on this phone. They are never sent from this one.
+        <button type="button" class="link" data-action="discard-other">Remove them</button></p>
     </div>
     <div id="home-passkey" class="card" hidden>
       <h2>Sign in with your fingerprint</h2>

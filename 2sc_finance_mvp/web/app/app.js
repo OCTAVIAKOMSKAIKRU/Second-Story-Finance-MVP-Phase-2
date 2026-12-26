@@ -1,4 +1,5 @@
-/* Second Story Finance, phone web app (Phase 2: sign-in, the second lock, and checking a statement).
+/* Second Story Finance, phone web app: sign-in, the second lock, statements, receipts, months, ledger, settings, and
+   (Phase 3) an outbox that keeps category changes and statements on the phone until there is signal.
    Talks only to /api/v1 on this origin. The session is the API's HttpOnly cookie: this script never sees or keeps a
    token. A password is held in memory only between the password step and the code step, then dropped. */
 'use strict';
@@ -12,6 +13,32 @@
   const MAX_PHOTO = 10 * 1024 * 1024;   // the API's limit for a receipt
   const SHRINK_TO = 1600;               // pixels on the long side: still legible, a fraction of a phone photo's size
   const TOL = 0.01;                     // the same tolerance as logic/validation.candidate_matches
+
+  // ---------- the outbox: what waits on this phone until there is signal (IndexedDB) ----------
+  // Holds category changes and statement PDFs, each tagged with the account that kept it, and the name of the account
+  // last signed in here. Never a password, code or session token. An item leaves once it is sent, saved or discarded;
+  // signing out removes that account's items, after asking.
+  const outbox = (() => {
+    let db;
+    const open = () => db || (db = new Promise((res, rej) => {
+      if (!window.indexedDB) return rej(new Error('no storage'));
+      const r = indexedDB.open('ssf-outbox', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('items', { keyPath: 'key' });
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    }));
+    const run = (mode, fn) => open().then(d => new Promise((res, rej) => {
+      const t = d.transaction('items', mode), q = fn(t.objectStore('items'));
+      t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+    }));
+    return {
+      all: () => run('readonly', s => s.getAll()).then(a => a.filter(i => i.key !== 'owner')).catch(() => []),
+      get: key => run('readonly', s => s.get(key)).catch(() => undefined),
+      put: item => run('readwrite', s => s.put(item)),
+      del: key => run('readwrite', s => s.delete(key)).catch(() => {}),
+      owner: () => run('readonly', s => s.get('owner')).then(o => o && o.username).catch(() => null),
+      setOwner: username => run('readwrite', s => s.put({ key: 'owner', username })).catch(() => {}),
+    };
+  })();
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -183,6 +210,8 @@
     const last = opts.resume ? lastView() : null;
     if (r.status === 200) {
       state.session = r.data;
+      await outbox.setOwner(r.data.username);
+      if (r.data.stage === 'aal2') await sendWaiting();
       if (r.data.stage === 'basic' && r.data.lock_required_now) return show('lock', opts);
       if (RESUME[last]) return RESUME[last]();
       return home(opts);
@@ -191,14 +220,65 @@
       $('#idle-line').hidden = false;
       return show('password', opts);
     }
+    if (r.status === 0) {
+      if (state.session) return home(opts);        // already signed in on this page: carry on, the offline line shows
+      const who = await outbox.owner();
+      if (who) return openOffline(who);
+    }
     if (r.status === 0 || r.status >= 500) return show('welcome', { alert: r.error.message });
     if (last === 'example') return openExample();
     if (last === 'register') return show('register');
     show('welcome', opts);
   }
 
+  async function drawOutbox() {
+    const me = state.session && state.session.username, items = await outbox.all();
+    const mine = items.filter(i => i.owner === me), sts = mine.filter(i => i.kind === 'statement');
+    const rel = mine.filter(i => i.kind === 'relabel').length, other = items.some(i => i.owner !== me);
+    const list = $('#ob-list'); list.textContent = '';
+    sts.forEach(i => {
+      const li = el('li'), b = el('button', 'link', 'Check it now');
+      b.type = 'button'; b.dataset.checkQueued = i.key;
+      li.append(el('span', '', `${i.name} · ${kb(i.size)}`), b); list.append(li);
+    });
+    $('#ob-relabels').hidden = !rel;
+    $('#ob-relabels').textContent = `${rel} category change${rel === 1 ? '' : 's'} not sent yet. ${rel === 1 ? 'It goes' : 'They go'} by itself when there is signal.`;
+    $('#ob-other').hidden = !other;
+    $('#home-outbox').hidden = !sts.length && !rel && !other;
+  }
+
+  // Sends the category changes this account kept while offline. Stops at the first failed connection; a line that is
+  // no longer in the ledger is dropped. Statements are never sent here: they are checked by hand, then reviewed.
+  async function sendWaiting() {
+    const me = state.session && state.session.username;
+    let sent = 0;
+    for (const i of (await outbox.all()).filter(x => x.owner === me && x.kind === 'relabel')) {
+      const r = await api('PATCH', '/transactions/' + i.tx, { category: i.category });
+      if (r.status === 0 || r.status === 401 || r.status === 403 || r.status >= 500) break;
+      await outbox.del(i.key);
+      if (!r.error) sent++;
+    }
+    if (sent) state.sentNote = `${sent} category change${sent === 1 ? '' : 's'} kept on this phone ${sent === 1 ? 'was' : 'were'} sent.`;
+  }
+
+  async function openOffline(who) {
+    $('#off-name').textContent = who;
+    $('#off-pick').reset();
+    const n = (await outbox.all()).filter(i => i.owner === who).length;
+    $('#off-waiting').textContent = n ? `${n} item${n === 1 ? '' : 's'} already waiting on this phone.` : '';
+    show('offline');
+  }
+
+  async function keepStatement(file, owner) {
+    const key = `statement:${owner}:${Date.now()}`;
+    await outbox.put({ key, kind: 'statement', owner, file, name: file.name, size: file.size, at: new Date().toISOString() });
+    return key;
+  }
+
   function home(opts) {
     const s = state.session;
+    if (state.sentNote) { opts = Object.assign({}, opts, { note: [opts && opts.note, state.sentNote].filter(Boolean).join(' ') }); state.sentNote = null; }
+    drawOutbox();
     $('#home-name').textContent = s.username;
     $('#home-lock').hidden = s.stage !== 'basic';
     $('#home-passkey').hidden = !(s.stage === 'aal2' && state.canPasskey && s.lock && s.lock.passkeys === 0);
@@ -269,6 +349,49 @@
       return new File([blob], (file.name || 'receipt').replace(/\.[^.]*$/, '') + '.jpg', { type: 'image/jpeg' });
     } catch (e) { return file; }
   }
+
+  // Checks a statement: a file chosen now, or one kept on this phone (key). No signal: it is kept for later instead.
+  async function checkFile(file, key) {
+    if (!file) return fail('Choose your PDF statement first.');
+    if (file.size > MAX_PDF) return fail(`This file is ${kb(file.size)}. The limit is 10 MB: download the statement again as a PDF from your bank.`);
+    message('note', `Checking ${file.name} (${kb(file.size)})…`);
+    const r = navigator.onLine === false ? { status: 0, error: {} } : await upload('/statements/check', file);
+    if (r.status === 0) {
+      message('note', '');
+      if (key) return home({ alert: 'Still no signal. The statement stays on this phone; try again when you have signal.' });
+      try { await keepStatement(file, state.session.username); }
+      catch (e) { return fail('No signal, and this phone cannot keep the file. Try again when you have signal.'); }
+      return home({ note: `No signal. ${file.name} is kept on this phone: tap Check it now under Waiting on this phone when you have signal.` });
+    }
+    if (r.error) {
+      message('note', '');
+      if (r.error.code === 'lock_required') return show('lock', { alert: r.error.message });
+      return fail(r.error.message);
+    }
+    if (key) openStatement();
+    state.st = { file, data: r.data, actions: {}, shown: PAGE, replace: false, key };
+    $('#st-pick').hidden = true;
+    $('#st-name').textContent = file.name;
+    $('#st-result').hidden = false;
+    $('#st-replace-warn').hidden = true;
+    const saved = r.data.already_saved;
+    $('#st-dup').hidden = !saved;
+    $('#st-review').hidden = !!saved;
+    message('alert', '');
+    if (saved) {
+      const when = saved.saved_on ? ` on ${dateLabel(saved.saved_on)}` : '';
+      $('#st-dup-when').textContent = `Saved${when} as “${saved.name || 'Statement'}”. Its lines are in your ledger, so there is nothing you need to do.`;
+      message('note', '');
+      $('#st-dup').scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    drawCounts(); drawLines();
+    const open = r.data.lines.filter(l => l.flagged).length;
+    message('note', `Read ${r.data.report.rows_read} lines. ${open ? open + ' need your decision.' : 'Every line agrees with the balance.'}`);
+  }
+
+  // A kept statement leaves the phone once it is saved, discarded, or found already saved.
+  async function doneWithQueued() { if (st() && st().key) await outbox.del(st().key); }
 
   // ---------- a statement: choose, check, decide, save ----------
 
@@ -473,6 +596,13 @@
     sel.disabled = true; tag.textContent = 'Saving…';
     const r = await api('PATCH', '/transactions/' + t.id, { category: after });
     sel.disabled = false;
+    if (r.status === 0) {
+      const owner = state.session.username;
+      try { await outbox.put({ key: `relabel:${owner}:${t.id}`, kind: 'relabel', owner, tx: t.id, category: after }); }
+      catch (e) { sel.value = before; tag.textContent = ''; return fail('No signal, and this phone cannot keep the change. The line keeps its old category.'); }
+      t.category = after; tag.textContent = 'Kept on this phone: sent when there is signal';
+      return;
+    }
     if (r.error) { sel.value = before; tag.textContent = ''; return fail(r.error.message + ' The line keeps its old category.'); }
     t.category = after; tag.textContent = 'Saved';
   }
@@ -601,7 +731,15 @@
     'consent-yes'() { return decideConsent(true); },
     'consent-no'() { return decideConsent(false); },
 
-    'keep-saved'() { state.st = null; return refresh({ note: 'Nothing changed. Your saved copy is as it was.' }); },
+    async 'keep-saved'() { await doneWithQueued(); state.st = null; return refresh({ note: 'Nothing changed. Your saved copy is as it was.' }); },
+
+    'try-again'() { return refresh(); },
+
+    async 'discard-other'() {
+      const me = state.session && state.session.username;
+      for (const i of (await outbox.all()).filter(x => x.owner !== me)) await outbox.del(i.key);
+      return drawOutbox();
+    },
 
     'replace-mode'() {
       st().replace = true;
@@ -612,7 +750,7 @@
       $('#st-replace-warn').scrollIntoView({ block: 'start' });
     },
 
-    'discard-statement'() { openStatement({ note: 'Discarded. Nothing was saved.' }); },
+    async 'discard-statement'() { await doneWithQueued(); openStatement({ note: 'Discarded. Nothing was saved.' }); },
 
     async 'save-statement'() {
       if (!st()) return;
@@ -625,6 +763,7 @@
         if (r.error.code === 'lock_required') return show('lock', { alert: r.error.message });
         return fail(r.error.message + (r.status === 0 ? '' : ' Nothing was saved.'));
       }
+      await doneWithQueued();
       const d = r.data;
       const n = `${d.inserted} line${d.inserted === 1 ? '' : 's'}`;
       let note = d.replaced ? `Replaced. Your saved copy of this statement now holds this read: ${n}.`
@@ -655,6 +794,11 @@
     'codes-saved'() { return refresh({ note: 'Codes saved.' }); },
 
     async 'sign-out'() {
+      const me = state.session && state.session.username;
+      const mine = (await outbox.all()).filter(i => i.owner === me);
+      if (mine.length && !window.confirm(`${mine.length} item${mine.length === 1 ? ' is' : 's are'} waiting on this phone and not sent yet. Sign out and remove ${mine.length === 1 ? 'it' : 'them'}?`)) return;
+      for (const i of mine) await outbox.del(i.key);
+      await outbox.setOwner(null);
       await api('DELETE', '/sessions/current');
       state.session = null;
       clearLast();
@@ -701,38 +845,16 @@
       return refresh({ note: 'Account ready. Have a look around.' });
     },
 
-    async check(f) {
+    async check(f) { return checkFile(f.file.files[0], null); },
+
+    async queue(f) {
       const file = f.file.files[0];
       if (!file) return fail('Choose your PDF statement first.');
-      if (file.size > MAX_PDF) return fail(`This file is ${kb(file.size)}. The limit is 10 MB: download the statement again as a PDF from your bank.`);
-      message('note', `Checking ${file.name} (${kb(file.size)})…`);
-      const r = await upload('/statements/check', file);
-      if (r.error) {
-        message('note', '');
-        if (r.error.code === 'lock_required') return show('lock', { alert: r.error.message });
-        return fail(r.error.message);
-      }
-      state.st = { file, data: r.data, actions: {}, shown: PAGE, replace: false };
-      f.hidden = true;
-      $('#st-name').textContent = file.name;
-      $('#st-result').hidden = false;
-      $('#st-replace-warn').hidden = true;
-      const saved = r.data.already_saved;
-      $('#st-dup').hidden = !saved;
-      $('#st-review').hidden = !!saved;
-      message('alert', '');
-      if (saved) {
-        const when = saved.saved_on ? ` on ${dateLabel(saved.saved_on)}` : '';
-        $('#st-dup-when').textContent = `Saved${when} as “${saved.name || 'Statement'}”. Its lines are in your ledger, so there is nothing you need to do.`;
-        message('note', '');
-        $('#st-dup').scrollIntoView({ block: 'nearest' });
-        return;
-      }
-      drawCounts(); drawLines();
-      const open = r.data.lines.filter(l => l.flagged).length;
-      message('note', `Read ${r.data.report.rows_read} lines. ${open ? open + ' need your decision.' : 'Every line agrees with the balance.'}`);
+      if (file.size > MAX_PDF) return fail(`This file is ${kb(file.size)}. The limit is 10 MB.`);
+      try { await keepStatement(file, $('#off-name').textContent); }
+      catch (e) { return fail('This phone cannot keep the file. Try again when you have signal.'); }
+      return openOffline($('#off-name').textContent).then(() => message('note', `${file.name} is kept on this phone. When you have signal, open the app and tap Check it now.`));
     },
-
     async receipt(f) {
       const file = f.file.files[0], amount = amountOf(f.amount.value), pick = f.querySelector('input[name=tx]:checked');
       if (!file) return fail('Choose or take a photo of the receipt first.');
@@ -791,6 +913,15 @@
       else { state.lg.month = mb.dataset.lgMonth; state.lg.shown = PAGE; drawLedger(); }
       return;
     }
+    const cq = e.target.closest('[data-check-queued]');
+    if (cq) {
+      busy(cq, async () => {
+        const i = await outbox.get(cq.dataset.checkQueued);
+        if (!i) return drawOutbox();
+        return checkFile(i.file, i.key);
+      });
+      return;
+    }
     const rm = e.target.closest('[data-remove-passkey]');
     if (rm) {
       if (!window.confirm(`Remove ${rm.dataset.name}? It will no longer sign you in.`)) return;
@@ -827,6 +958,21 @@
     e.preventDefault();
     busy(f.querySelector('[type=submit]'), () => forms[f.dataset.form](f));
   });
+
+  // Signal comes and goes: say so, and send what waits as soon as it is back.
+  const drawSignal = () => { $('#offline').hidden = navigator.onLine !== false; };
+  window.addEventListener('offline', drawSignal);
+  window.addEventListener('online', async () => {
+    drawSignal();
+    const v = ($$('[data-view]').find(x => !x.hidden) || {}).dataset;
+    if (v && v.view === 'offline') return refresh();
+    if (!state.session || state.session.stage !== 'aal2') return;
+    await sendWaiting();
+    if (state.sentNote) { message('note', state.sentNote); state.sentNote = null; }
+    if (v && v.view === 'home') drawOutbox();
+  });
+  drawSignal();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
   $$('[data-needs-passkey]').forEach(el => { el.hidden = !state.canPasskey; });
   $$('[data-no-passkey]').forEach(el => { el.hidden = state.canPasskey; });

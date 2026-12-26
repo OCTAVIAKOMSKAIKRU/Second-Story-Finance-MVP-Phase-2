@@ -300,7 +300,8 @@ What this means for offline use on mobile:
 - A person who comes back after more than an hour enters their password; after 24 hours, the password and a code.
   The authenticator app works without signal or data, so the extra step costs no data.
 - The offline outbox (phase 3) must keep queued changes on the phone through a new sign-in and send them after it,
-  so nothing queued is lost when a session ends.
+  so nothing queued is lost when a session ends. Built: kept items are tagged with their account and sent after that
+  account signs in again (README, "No signal").
 - The idle timeout is 1 hour, longer than OWASP's suggested 15 to 30 minutes for low-risk apps; it follows NIST's
   AAL2 ceiling, because shorter timeouts on mobile data would make people sign in again mid-task. Recorded here as
   the justification ASVS V7.1.1 asks for.
